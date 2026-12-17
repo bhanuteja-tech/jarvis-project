@@ -213,17 +213,16 @@ class TestWebSocketDomainEndpoints:
 
     def test_ws_computer_session_has_computer_domain(self) -> None:
         """Session created via /ws/computer is locked to domain='computer'."""
-        from app.api.routes.jarvis import reset_stores_for_tests
-        from app.api.routes.jarvis import _session_store
+        from app.api.routes import jarvis as jarvis_routes
 
-        reset_stores_for_tests()
+        jarvis_routes.reset_stores_for_tests()
         sid = "isolation-test-computer"
 
         with _client() as tc:
             with tc.websocket_connect(f"/ws/computer?session_id={sid}") as _ws:
                 pass
 
-        session = _session_store.get(sid)
+        session = jarvis_routes._session_store.get(sid)
         assert session is not None, "Session must be stored"
         assert session.domain == "computer", (
             f"Expected domain='computer', got '{session.domain}'"
@@ -241,7 +240,7 @@ class TestWebSocketDomainEndpoints:
             with tc.websocket_connect(f"/ws/career?session_id={sid}") as _ws:
                 pass
 
-        session = _session_store.get(sid)
+        session = jarvis_routes._session_store.get(sid)
         assert session is not None, "Session must be stored"
         assert session.domain == "career", (
             f"Expected domain='career', got '{session.domain}'"
@@ -259,7 +258,7 @@ class TestWebSocketDomainEndpoints:
             with tc.websocket_connect(f"/ws/career?session_id={sid}") as _ws:
                 pass
 
-        session = _session_store.get(sid)
+        session = jarvis_routes._session_store.get(sid)
         assert session is not None
         # Simulate what the orchestrator does when it receives mode="computer"
         session.mode = "computer"
