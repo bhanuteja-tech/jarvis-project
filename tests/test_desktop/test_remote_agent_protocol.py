@@ -20,7 +20,7 @@ from app.desktop.dispatcher import (
 )
 from app.jarvis.events import ActionResultPayload
 from app.main import create_app
-from jarvis_agent.client import JarvisAgentClient
+from jarvis_agent.client import JarvisAgentClient, load_device_id
 from jarvis_agent.confirmation import MockConfirmationHandler
 from jarvis_agent.models import ActionRequest
 
@@ -643,6 +643,22 @@ class TestLocalAgentCredentialLifecycle:
         assert "sensitive-jwt" not in url
         assert "sensitive-device-secret" not in url
         assert "token=" not in url
+
+
+    def test_client_reuses_server_issued_device_id_from_storage(self, tmp_path: Path) -> None:
+        from jarvis_agent.client import save_device_identity
+
+        save_device_identity("server-device-uuid", "device-secret", directory=tmp_path)
+        client = JarvisAgentClient(
+            server_ws_url="wss://example.test/ws/jarvis",
+            session_id="session-2",
+            access_token="jwt",
+            credential_path=tmp_path / "device_credential",
+        )
+
+        assert client.device_id == "server-device-uuid"
+        assert client.device_credential == "device-secret"
+        assert load_device_id(tmp_path / "device_id") == "server-device-uuid"
 
     def test_agent_refuses_to_connect_without_enrollment(self, tmp_path: Path) -> None:
         client = JarvisAgentClient(
