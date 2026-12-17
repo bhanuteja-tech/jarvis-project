@@ -881,7 +881,12 @@ class JarvisOrchestrator:
                     await emitter.emit(ev.EventType.AGENT_COMPLETED, run_id=run_id)
                     return
 
-                from app.desktop.agent_harness import default_harness
+                agent_harness = (
+                    getattr(getattr(session, "session_context", None), "agent_harness", None)
+                )
+                if agent_harness is None:
+                    from app.desktop.agent_harness import default_harness
+                    agent_harness = default_harness
 
                 had_active = self._current_task is not None and not self._current_task.done()
                 await self._cancel(emitter, quiet=not had_active)
@@ -897,7 +902,7 @@ class JarvisOrchestrator:
                     action="desktop_control",
                     params={"credential_response": True},
                 )
-                harness_res = default_harness.handle_credential_response(
+                harness_res = agent_harness.handle_credential_response(
                     text, session.pending_prompt, session=session
                 )
                 await emitter.emit(
