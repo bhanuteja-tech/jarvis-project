@@ -55,6 +55,11 @@ class _BoundedRunStore:
         return len(self._data)
 
 
+def _is_agent_client(client_type: str | None, agent_flag: str | None) -> bool:
+    """Return whether this WebSocket explicitly identifies as a device agent."""
+    return client_type == "agent" or agent_flag == "true"
+
+
 def _bounded_capacity() -> int:
     return int(getattr(get_settings(), "jarvis_max_stored_runs", 100))
 
@@ -138,27 +143,65 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
         return
 
     sid = websocket.query_params.get("session_id")
-    is_agent = (
-        websocket.query_params.get("client_type") == "agent"
-        or websocket.query_params.get("agent") == "true"
+    authenticated_device_id: str | None = None
+    is_agent = _is_agent_client(
+        websocket.query_params.get("client_type"),
+        websocket.query_params.get("agent"),
     )
-    if forced_domain in ("career", "computer"):
-        # Domain-exclusive endpoint: lock the session to the forced domain.
-        session = _session_store.get_or_create(
-            sid, user_id=user_id, domain=forced_domain, lock=True
-        )
-    else:
-        # Legacy shared endpoint: honour mode / agent query params.
-        ws_mode = websocket.query_params.get("mode")
-        domain_choice: Domain = "computer" if (is_agent or ws_mode == "computer") else "career"
-        session = _session_store.get_or_create(sid, user_id=user_id, domain=domain_choice)
-        if ws_mode in ("career", "computer"):
-            session.mode = ws_mode
+    if is_agent:
+        if user_id == "default":
+            await websocket.close(code=1008, reason="Authenticated user required for agent enrollment")
+            return
+        # A client-supplied device_id is only a lookup key, never proof of identity.
+        # The independent device secret must match an enrolled, non-revoked record
+        # owned by the JWT-authenticated user.
+        device_id = websocket.query_params.get("device_id")
+        device_credential = websocket.headers.get("x-agent-credential")
+        engine = getattr(getattr(websocket, "app", None), "state", None)
+        engine = getattr(engine, "db_engine", None) if engine else None
+        if not device_id or not device_credential or engine is None:
+            await websocket.close(code=1008, reason="Agent device authentication required")
+            return
+        from app.api.routes.devices import verify_device_credential
+        from sqlalchemy.orm import Session as DBSession
+
+        try:
+            with DBSession(bind=engine, expire_on_commit=False) as db:
+                device = verify_device_credential(
+                    db,
+                    user_id=user_id,
+                    device_id=device_id,
+                    credential=device_credential,
+                )
+        except Exception:
+            logger.exception("Agent device credential verification failed")
+            device = None
+        if device is None:
+            await websocket.close(code=1008, reason="Invalid agent device credential")
+            return
+        authenticated_device_id = str(device.id)
+    try:
+        if forced_domain in ("career", "computer"):
+            # Domain-exclusive endpoint: lock the session to the forced domain.
+            session = _session_store.get_or_create(
+                sid, user_id=user_id, domain=forced_domain, lock=True
+            )
+        else:
+            # Legacy shared endpoint: honour mode / agent query params.
+            ws_mode = websocket.query_params.get("mode")
+            domain_choice: Domain = "computer" if (is_agent or ws_mode == "computer") else "career"
+            session = _session_store.get_or_create(sid, user_id=user_id, domain=domain_choice)
+            if ws_mode in ("career", "computer"):
+                session.mode = ws_mode
+    except (PermissionError, DomainViolation) as exc:
+        logger.warning("Rejected WebSocket session reuse: %s", exc)
+        await websocket.close(code=1008, reason="Session access denied")
+        return
 
     orchestrator = _get_orchestrator()
 
     # Step 4: Register jarvis_agent connection if requested via query params
-    req_device_id = websocket.query_params.get("device_id")
+    req_device_id = authenticated_device_id
     ctx = getattr(session, "session_context", None)
     if is_agent and ctx:
         existing_ws = getattr(ctx, "agent_ws", None)
@@ -304,10 +347,42 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
 
             # Step 4: Handle agent registration
             if msg_type == "register_agent":
+                if not is_agent:
+                    from datetime import UTC, datetime
+
+                    await send({
+                        "type": "error",
+                        "seq": 0,
+                        "ts": datetime.now(UTC).isoformat(),
+                        "run_id": None,
+                        "data": {
+                            "code": "agent_client_required",
+                            "message": (
+                                "Agent registration is only accepted on a WebSocket "
+                                "authenticated as client_type=agent."
+                            ),
+                        },
+                    })
+                    continue
+
                 s_ctx = getattr(session, "session_context", None)
                 if s_ctx:
                     msg_data = message.get("data") or message
-                    msg_dev_id = msg_data.get("device_id") or websocket.query_params.get("device_id")
+                    msg_dev_id = authenticated_device_id
+                    supplied_device_id = msg_data.get("device_id")
+                    if supplied_device_id and supplied_device_id != authenticated_device_id:
+                        from datetime import UTC, datetime
+                        await send({
+                            "type": "error",
+                            "seq": 0,
+                            "ts": datetime.now(UTC).isoformat(),
+                            "run_id": None,
+                            "data": {
+                                "code": "device_identity_mismatch",
+                                "message": "Registration device_id does not match the authenticated device.",
+                            },
+                        })
+                        continue
                     existing_ws = getattr(s_ctx, "agent_ws", None)
                     is_active = (
                         existing_ws is not None

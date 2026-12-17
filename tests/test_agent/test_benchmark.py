@@ -25,7 +25,7 @@ from app.desktop.filesystem_controller import FileSystemController
 from app.desktop.messaging_controller import MessagingController
 from app.desktop.state import ComputerState
 from app.desktop.window_controller import WindowController
-from app.routing.app_resolver import ApplicationResolver
+from app.routing.app_resolver import ApplicationResolver, ResolvedApplication
 from app.routing.router import IntentRouter
 from app.routing.taxonomy import Intent
 
@@ -315,17 +315,34 @@ def test_benchmark_test_10_to_12_whatsapp_confirmation_and_career_isolation(benc
     metrics.record_scenario(True, True, True)
 
 
-def test_benchmark_zero_false_success_rate(benchmark_env):
+def test_benchmark_zero_false_success_rate(benchmark_env, monkeypatch):
     """Test that when window verification fails, FALSE SUCCESS RATE remains strictly 0.0%."""
     env = benchmark_env
     win_ctrl = env["win_ctrl"]
+    app_ctrl = env["app_ctrl"]
     harness = env["harness"]
     router = env["router"]
     metrics = env["metrics"]
 
-    # Simulate Edge failure (process launched, but window NEVER appears or verifies)
+    # Simulate a successfully launched Edge process whose window never appears.
+    # Avoid depending on a real Windows executable in the Linux CI runner.
     win_ctrl.find_window.return_value = None
     win_ctrl.is_window_active.return_value = False
+    monkeypatch.setattr(
+        app_ctrl.app_resolver,
+        "resolve",
+        lambda _name: ResolvedApplication(
+            canonical_name="microsoft_edge",
+            executable="/tmp/fake-msedge",
+            source="TEST",
+            display_name="Microsoft Edge",
+            confidence=0.99,
+        ),
+    )
+    monkeypatch.setattr(
+        "app.desktop.app_controller.subprocess.Popen",
+        lambda *_args, **_kwargs: MagicMock(),
+    )
 
     route = router.route("Open Microsoft Edge.")
     res = harness.execute_command(route.intent, route.params)

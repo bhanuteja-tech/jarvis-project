@@ -65,10 +65,7 @@ def test_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestSetup:
 
     vault = CredentialVault(tmp_path / "credentials.json")
     browser = RecordingBrowser()
-    custom_harness = AgentHarness(browser=browser, vault=vault)
 
-    # Patch default_harness and default_vault with our test instances
-    monkeypatch.setattr("app.desktop.agent_harness.default_harness", custom_harness)
     monkeypatch.setattr("app.desktop.vault.default_vault", vault)
     monkeypatch.setattr("app.desktop.web_services.default_vault", vault)
 
@@ -78,6 +75,25 @@ def test_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestSetup:
     )
     store = InMemorySessionStore()
     session = store.get_or_create("test-session-id", domain="computer")
+
+    # The active orchestrator uses the session-scoped harness, not the
+    # process-global default_harness. Inject the recording browser and vault
+    # into that exact session context so the test observes real dispatch.
+    context = session.session_context
+    context.vault = vault
+    context.agent_harness = AgentHarness(
+        browser=browser,
+        vault=vault,
+        app_controller=context.app_controller,
+        desktop_controller=context.desktop_controller,
+        fs_controller=context.filesystem_controller,
+        window_controller=context.window_controller,
+        screen_observer=context.screen_observer,
+        vision_controller=context.vision_controller,
+        messaging_controller=context.messaging_controller,
+        state=context.computer_state,
+        tool_registry=context.tool_registry,
+    )
 
     collector = EventCollector()
     orch = JarvisOrchestrator(

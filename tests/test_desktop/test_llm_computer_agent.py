@@ -410,17 +410,46 @@ async def test_scenario_17_send_hello_to_lohit_requires_confirmation(
     # Tool must NOT have executed yet
     assert not any(call[0] == "send_message" for call in mock_harness.executed_tools)
 
-    # Attempt 2: With confirmation provided
-    events_confirmed = [
+    # Approval is bound to the exact payload shown in the pending request.
+    pending = agent.state.pending_confirmation
+    assert pending is not None
+    request_event = next(
+        ev for ev in events_unconfirmed if ev.get("agent_event_type") == "needs_confirm"
+    )
+    assert request_event.get("tool") == pending["tool"]
+    assert request_event.get("arguments") == pending["arguments"]
+
+    # A tool-name/recipient-only approval must not authorize a regenerated payload.
+    events_unbound = [
         ev async for ev in agent.run(
             "Send hello to Lohit.",
             confirmed_action={"tool": "send_message", "recipient": "Lohit"},
         )
     ]
-    assert any(call[0] == "send_message" for call in mock_harness.executed_tools)
+    assert not any(call[0] == "send_message" for call in mock_harness.executed_tools)
+    assert agent.state.pending_confirmation is not None
+    assert any(ev.get("agent_event_type") == "confirmation_required" for ev in events_unbound)
+
+    # Exact approval consumes the pending authorization and permits one execution.
+    pending = agent.state.pending_confirmation
+    approved = {"tool": pending["tool"], "arguments": pending["arguments"]}
+    events_confirmed = [
+        ev async for ev in agent.run("Send hello to Lohit.", confirmed_action=approved)
+    ]
+    assert sum(call[0] == "send_message" for call in mock_harness.executed_tools) == 1
+    assert agent.state.pending_confirmation is None
     assert any(
         ev.get("agent_event_type") == "all_steps_done" or ev.get("verified")
         for ev in events_confirmed
+    )
+
+    # Replaying the consumed approval must not execute another side effect.
+    replay_events = [
+        ev async for ev in agent.run("Send hello to Lohit.", confirmed_action=approved)
+    ]
+    assert sum(call[0] == "send_message" for call in mock_harness.executed_tools) == 1
+    assert any(
+        ev.get("agent_event_type") == "confirmation_required" for ev in replay_events
     )
 
 
@@ -510,3 +539,24 @@ def test_typed_context_no_fake_entities() -> None:
     assert ctx.filesystem_results[0].source == "filesystem"
     assert ctx.filesystem_results[1].ordinal == 2
     assert ctx.filesystem_results[1].type == "file"
+
+
+@pytest.mark.asyncio
+async def test_model_complete_decision_is_not_reported_as_verified(
+    agent: LLMComputerAgent,
+) -> None:
+    """A model completion claim alone is not evidence of computer-state success."""
+    async def complete_without_action(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        return ({"decision": "complete", "response": "Done."}, {})
+
+    agent._decide_next_action = complete_without_action  # type: ignore[method-assign]
+    events = [event async for event in agent.run("Open an application.")]
+
+    response = next(event for event in events if event.get("agent_event_type") == "response")
+    completed = next(event for event in events if event.get("agent_event_type") == "task_completed")
+    summary = next(event for event in events if event.get("agent_event_type") == "all_steps_done")
+
+    assert response["verified"] is None
+    assert completed["verified"] is None
+    assert summary["overall_success"] is None
+    assert summary["verified_count"] == 0

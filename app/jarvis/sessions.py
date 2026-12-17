@@ -361,20 +361,33 @@ class InMemorySessionStore:
         lock: bool = False,
     ) -> Session:
         key = session_id or str(uuid4())
-        if key not in self._sessions:
-            now_iso = datetime.now(UTC).isoformat()
-            if domain == "computer":
-                sess: Session = ComputerSession(
-                    session_id=key, user_id=user_id, created_at=now_iso, domain="computer"
-                )
-            else:
-                sess = CareerSession(
-                    session_id=key, user_id=user_id, created_at=now_iso, domain="career"
-                )
-            if lock:
-                sess.lock_domain()
-            self._sessions[key] = sess
-        return self._sessions[key]
+        existing = self._sessions.get(key)
+        if existing is not None:
+            # Session IDs are client-supplied identifiers, not authorization.
+            # Never let a different authenticated principal attach to an
+            # existing session and inherit its conversation or computer state.
+            if existing.user_id != user_id:
+                raise PermissionError("Session does not belong to the authenticated user.")
+            # Dedicated endpoints must not silently reuse a session created
+            # for another domain. Legacy, unlocked sessions retain their
+            # existing mode-switch compatibility.
+            if lock and existing.domain != domain:
+                raise DomainViolation(existing.domain, domain, action="session_reuse")
+            return existing
+
+        now_iso = datetime.now(UTC).isoformat()
+        if domain == "computer":
+            sess: Session = ComputerSession(
+                session_id=key, user_id=user_id, created_at=now_iso, domain="computer"
+            )
+        else:
+            sess = CareerSession(
+                session_id=key, user_id=user_id, created_at=now_iso, domain="career"
+            )
+        if lock:
+            sess.lock_domain()
+        self._sessions[key] = sess
+        return sess
 
     def get(self, session_id: str) -> Session | None:
         return self._sessions.get(session_id)

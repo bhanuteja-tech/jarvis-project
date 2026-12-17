@@ -22,6 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api.routes.auth import router as auth_router
 from app.api.routes.health import router as health_router
 from app.api.routes.jarvis import router as jarvis_router
+from app.api.routes.devices import router as devices_router
 from app.api.routes.llm import router as llm_router
 from app.api.routes.voice import router as voice_router
 from app.config.settings import Settings, get_settings
@@ -80,6 +81,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application.include_router(health_router)
     application.include_router(auth_router)
+    application.include_router(devices_router)
     application.include_router(jarvis_router)
     application.include_router(llm_router)
     application.include_router(voice_router)

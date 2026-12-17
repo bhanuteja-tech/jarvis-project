@@ -28,10 +28,12 @@ class ComputerObserver:
         window_controller: WindowController | None = None,
         screen_observer: ScreenObserver | None = None,
         state: ComputerState | None = None,
+        ui_automation: Any | None = None,
     ) -> None:
         self.window_controller = window_controller or default_window_controller
         self.screen_observer = screen_observer or default_screen_observer
         self.state = state or default_computer_state
+        self.ui_automation = ui_automation or default_ui_automation
 
     def observe_active_window(self) -> dict[str, Any] | None:
         """Query user32 for the foreground window with visibility and active status."""
@@ -112,7 +114,7 @@ class ComputerObserver:
                 target_hwnd = active.get("hwnd")
         if not target_hwnd:
             return []
-        return default_ui_automation.inspect_window_tree(target_hwnd, max_depth=2)
+        return self.ui_automation.inspect_window_tree(target_hwnd, max_depth=2)
 
     def get_open_windows(self) -> list[dict[str, Any]]:
         """Enumerate visible desktop application windows."""

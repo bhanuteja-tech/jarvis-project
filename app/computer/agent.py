@@ -323,22 +323,24 @@ class LLMComputerAgent:
                     task_id=task_id,
                     generation=task_gen,
                     text=final_response,
-                    verified=True,
+                    # A model's "complete" decision is not ground-truth evidence.
+                    # Keep the response useful, but do not report an action as verified.
+                    verified=None,
                     thought=thought,
                 )
                 yield _make_agent_event(
                     "task_completed",
                     task_id=task_id,
                     generation=task_gen,
-                    verified=True,
+                    verified=None,
                 )
                 yield _make_agent_event(
                     "all_steps_done",
                     task_id=task_id,
                     generation=task_gen,
-                    overall_success=True,
+                    overall_success=None,
                     total_steps=iteration + 1,
-                    verified_count=iteration + 1,
+                    verified_count=0,
                 )
                 return
 
@@ -368,18 +370,34 @@ class LLMComputerAgent:
                 generation=task_gen,
             )
 
-            # Validate through Semantic Firewall
+            # Approval must authorize the exact pending payload, not merely
+            # a tool name. Otherwise a caller could approve one recipient and
+            # have a newly generated payload execute under that approval.
+            pending = self.state.pending_confirmation
+            approved_tool = (confirmed_action or {}).get("tool")
+            approved_arguments = (confirmed_action or {}).get("arguments")
+            pending_tool = pending.get("tool") if isinstance(pending, dict) else None
+            pending_arguments = pending.get("arguments") if isinstance(pending, dict) else None
+            tool_aliases_match = (
+                approved_tool == pending_tool == tool_name
+                or {approved_tool, pending_tool, tool_name}
+                <= {"send_message", "prepare_message"}
+            )
             is_confirmed = bool(
                 confirmed_action
-                and (
-                    confirmed_action.get("tool") == tool_name
-                    or {confirmed_action.get("tool"), tool_name}
-                    <= {"send_message", "prepare_message"}
-                )
+                and pending
+                and tool_aliases_match
+                and isinstance(approved_arguments, dict)
+                and approved_arguments == pending_arguments == raw_arguments
             )
-            if is_confirmed and tool_name == "prepare_message":
-                tool_name = "send_message"
+            if is_confirmed:
+                # One-time approval: consume before dispatch/validation so a
+                # replay cannot authorize a second side effect.
+                self.state.pending_confirmation = None
+                if tool_name == "prepare_message":
+                    tool_name = "send_message"
 
+            # Validate through Semantic Firewall
             validation = self.firewall.validate_tool_call(
                 tool_name=tool_name,
                 arguments=raw_arguments,
@@ -419,6 +437,8 @@ class LLMComputerAgent:
                     step_id=f"step_{iteration + 1}",
                     description=validation.confirmation_prompt,
                     prompt=validation.confirmation_prompt,
+                    tool=tool_name,
+                    arguments=validation.arguments,
                     params=validation.arguments,
                     task_id=task_id,
                     generation=task_gen,
