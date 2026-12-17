@@ -707,7 +707,9 @@ class TestAgentDisconnectionAndReconnectionRecovery:
 
         session_id = "test_replan_sess"
         device_id = str(uuid4())
-        sess = _session_store.get_or_create(session_id, domain="computer")
+        sess = _session_store.get_or_create(
+            session_id, user_id="reconnect-test-user", domain="computer"
+        )
         ctx = sess.session_context
 
         # Set verified state
