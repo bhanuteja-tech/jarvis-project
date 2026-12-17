@@ -276,7 +276,7 @@ class JarvisAgentClient:
             )
         try:
             from websockets.asyncio.client import connect
-            from websockets.exceptions import ConnectionClosed
+            from websockets.exceptions import ConnectionClosed, InvalidStatus
         except ImportError as exc:
             raise RuntimeError("Install the websockets dependency to run the local agent.") from exc
 
@@ -318,6 +318,15 @@ class JarvisAgentClient:
                         "Agent authentication was rejected or the device was revoked; "
                         "re-enroll or check the account before reconnecting."
                     ) from exc
+            except InvalidStatus as exc:
+                status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                if status_code is not None and 400 <= status_code < 500 and status_code != 429:
+                    self._running = False
+                    raise RuntimeError(
+                        f"Agent WebSocket handshake rejected with HTTP {status_code}; "
+                        "check the JWT, device enrollment, and server permissions."
+                    ) from exc
+                logger.warning("Agent WebSocket handshake failed: %s", exc)
             except Exception as exc:
                 logger.warning("Agent connection failed: %s", exc)
             finally:
