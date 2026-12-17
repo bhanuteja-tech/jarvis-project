@@ -76,13 +76,23 @@ class RedisSessionStore:
         if not session_id:
             return None
 
-        # 1. Try Redis
+        # Prefer the live process-local object when present. Reconstructing
+        # from Redis on every WebSocket connection would create a second
+        # Session/SessionContext for the same session ID and split in-process
+        # task coordination, agent ownership, and pending-action futures.
+        cached = self._in_memory._sessions.get(session_id)
+        if cached is not None:
+            return cached
+
+        # Redis is the durable source when this process has no live instance.
         if self._client is not None:
             try:
                 raw = self._client.get(self._key(session_id))
                 if raw:
                     data = json.loads(raw)
-                    return self._reconstruct_session(data)
+                    session = self._reconstruct_session(data)
+                    self._in_memory._sessions[session_id] = session
+                    return session
             except Exception as exc:
                 logger.warning(
                     "Redis get failed for session %s: %s. Falling back to memory.",
@@ -90,8 +100,7 @@ class RedisSessionStore:
                     exc,
                 )
 
-        # 2. Fall back to memory
-        return self._in_memory._sessions.get(session_id)
+        return None
 
     def save(self, session: Session) -> bool:
         """Persist session's logical state to Redis."""
