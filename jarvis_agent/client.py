@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 
@@ -15,6 +17,8 @@ from jarvis_agent.confirmation import CliConfirmationHandler, ConfirmationHandle
 from jarvis_agent.models import ActionRequest, ActionResult
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_DEVICE_DIR = Path.home() / ".jarvis"
 
 
 def get_or_create_device_id(storage_path: Path | None = None) -> str:
@@ -48,6 +52,47 @@ def get_or_create_device_id(storage_path: Path | None = None) -> str:
     return new_id
 
 
+
+def _write_secret(path: Path, value: str) -> None:
+    """Atomically persist a secret with owner-only permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        path.parent.chmod(0o700)
+    except OSError:
+        logger.warning("Could not restrict permissions on %s", path.parent)
+    temp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(value)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+        try:
+            path.chmod(0o600)
+        except OSError:
+            logger.warning("Could not restrict permissions on %s", path)
+    finally:
+        if temp_path.exists():
+            temp_path.unlink()
+
+
+def load_device_credential(path: Path | None = None) -> str | None:
+    """Read the enrolled device credential without logging its contents."""
+    credential_path = path or DEFAULT_DEVICE_DIR / "device_credential"
+    try:
+        value = credential_path.read_text(encoding="utf-8").strip()
+        return value or None
+    except FileNotFoundError:
+        return None
+
+
+def save_device_identity(device_id: str, credential: str, directory: Path | None = None) -> None:
+    """Persist server-issued device identity and its secret."""
+    root = directory or DEFAULT_DEVICE_DIR
+    _write_secret(root / "device_id", device_id)
+    _write_secret(root / "device_credential", credential)
+
 class JarvisAgentClient:
     """Lightweight local agent client connecting to Jarvis server over WebSocket."""
 
@@ -62,11 +107,15 @@ class JarvisAgentClient:
         auth_base_url: str | None = None,
         confirmation_handler: ConfirmationHandler | None = None,
         local_harness: Any | None = None,
+        device_credential: str | None = None,
+        credential_path: Path | None = None,
     ) -> None:
         self.server_ws_url = server_ws_url
         self.session_id = session_id
         self.access_token = access_token
         self.device_id = device_id or get_or_create_device_id()
+        self.credential_path = credential_path or DEFAULT_DEVICE_DIR / "device_credential"
+        self.device_credential = device_credential or load_device_credential(self.credential_path)
         self.refresh_token = refresh_token
         self.auth_base_url = auth_base_url or self._derive_http_base_url(server_ws_url)
         self.confirmation_handler: ConfirmationHandler = (
@@ -182,16 +231,99 @@ class JarvisAgentClient:
             observation={"executed_tool": request.tool, "status": "ok"},
         )
 
+    async def enroll_device(self, name: str) -> str:
+        """Enroll this installation and persist the one-time device credential."""
+        endpoint = f"{self.auth_base_url.rstrip('/')}/api/devices"
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.post(
+                endpoint,
+                json={"name": name},
+                headers={"Authorization": f"Bearer {self.access_token}"},
+            )
+        if response.status_code != 201:
+            raise RuntimeError(
+                f"Device enrollment failed ({response.status_code}): {response.text[:300]}"
+            )
+        data = response.json()
+        device_id = str(data["id"])
+        credential = str(data["credential"])
+        save_device_identity(device_id, credential, directory=self.credential_path.parent)
+        self.device_id = device_id
+        self.device_credential = credential
+        logger.info("Enrolled this installation as device %s", device_id)
+        return device_id
+
     def build_ws_url(self) -> str:
-        """Construct authenticated WebSocket URL with query parameters."""
-        sep = "&" if "?" in self.server_ws_url else "?"
-        return (
-            f"{self.server_ws_url}{sep}"
-            f"session_id={self.session_id}&"
-            f"client_type=agent&"
-            f"device_id={self.device_id}&"
-            f"token={self.access_token}"
-        )
+        """Build a WebSocket URL without placing credentials in its query string."""
+        separator = "&" if "?" in self.server_ws_url else "?"
+        query = urlencode({
+            "session_id": self.session_id,
+            "client_type": "agent",
+            "device_id": self.device_id,
+        })
+        return f"{self.server_ws_url}{separator}{query}"
+
+    async def run_forever(self, *, reconnect: bool = True) -> None:
+        """Connect, process remote actions, and reconnect with bounded backoff."""
+        if not self.device_credential:
+            raise RuntimeError(
+                "This installation is not enrolled. Run once with --enroll-device."
+            )
+        try:
+            from websockets.asyncio.client import connect
+            from websockets.exceptions import ConnectionClosed
+        except ImportError as exc:
+            raise RuntimeError("Install the websockets dependency to run the local agent.") from exc
+
+        self._running = True
+        retry_delay = 1.0
+        while self._running:
+            try:
+                headers = {
+                    "Authorization": f"Bearer {self.access_token}",
+                    "X-Agent-Credential": self.device_credential,
+                }
+                async with connect(
+                    self.build_ws_url(),
+                    additional_headers=headers,
+                    open_timeout=15,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    close_timeout=5,
+                    max_size=2**20,
+                ) as websocket:
+                    self._ws = websocket
+                    retry_delay = 1.0
+                    await websocket.send(json.dumps({
+                        "type": "register_agent",
+                        "data": {"device_id": self.device_id},
+                    }))
+                    logger.info("Connected to Jarvis agent channel")
+                    async for raw_message in websocket:
+                        result = await self.dispatch_inbound_message(raw_message)
+                        if result is not None:
+                            await websocket.send(json.dumps(result))
+            except asyncio.CancelledError:
+                raise
+            except ConnectionClosed as exc:
+                logger.warning("Agent WebSocket closed (%s)", exc)
+            except (OSError, TimeoutError) as exc:
+                logger.warning("Agent connection failed: %s", exc)
+            finally:
+                self._ws = None
+
+            if not reconnect or not self._running:
+                break
+            await asyncio.sleep(retry_delay)
+            retry_delay = min(retry_delay * 2, 30.0)
+            if self.refresh_token and retry_delay >= 8.0:
+                await self.refresh_access_token()
+
+    async def stop(self) -> None:
+        """Stop reconnect attempts and close the active WebSocket."""
+        self._running = False
+        if self._ws is not None:
+            await self._ws.close()
 
     async def dispatch_inbound_message(
         self, raw_message: str | dict[str, Any]
