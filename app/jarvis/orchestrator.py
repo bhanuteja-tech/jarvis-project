@@ -1311,8 +1311,8 @@ class JarvisOrchestrator:
         ComputerAgent. Never calls career pipeline nodes. Emits typed events
         that the frontend ComputerControlPage renders in real-time.
 
-        Failure is fail-open: if the ComputerAgent raises unexpectedly, falls
-        back to a truthful error message (never a false success).
+        Failure is fail-closed: if the ComputerAgent raises unexpectedly, the
+        orchestrator reports an error and never claims that the action succeeded.
         """
         if session is not None and getattr(session, "computer_agent", None) is not None:
             agent = session.computer_agent
@@ -1522,7 +1522,9 @@ class JarvisOrchestrator:
                         run_id=run_id,
                         task_id=agent_event.get("task_id"),
                         generation=agent_event.get("generation"),
-                        verified=agent_event.get("verified", True),
+                        # Preserve an unknown verification state; never turn
+                        # an absent/None value into an implicit success.
+                        verified=agent_event.get("verified"),
                     )
 
                 elif etype == "task_failed":
