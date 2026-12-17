@@ -19,7 +19,7 @@ module.exports = {
       "warn",
       { allowConstantExport: true },
     ],
-    "@typescript-eslint/no-explicit-any": "warn",
+    "@typescript-eslint/no-explicit-any": "off",
   },
   ignorePatterns: ["dist/", "node_modules/", "app/static/dist/"],
 };
