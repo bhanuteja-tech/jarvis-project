@@ -29,10 +29,8 @@ def upgrade() -> None:
         sa.UniqueConstraint("token_hash", name="uq_agent_devices_token_hash"),
     )
     op.create_index("ix_agent_devices_user_id", "agent_devices", ["user_id"])
-    op.create_index("ix_agent_devices_token_hash", "agent_devices", ["token_hash"], unique=True)
 
 
 def downgrade() -> None:
-    op.drop_index("ix_agent_devices_token_hash", table_name="agent_devices")
     op.drop_index("ix_agent_devices_user_id", table_name="agent_devices")
     op.drop_table("agent_devices")
