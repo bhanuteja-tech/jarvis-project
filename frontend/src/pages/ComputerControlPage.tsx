@@ -281,15 +281,10 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
           {computerState.needsConfirm && (
             <ConfirmationInterlock
               request={{
-                actionId: computerState.taskId || 'action_confirm_pending',
                 tool: computerState.target || 'high_risk_action',
                 target: activeUrl || computerState.target || '~/Desktop',
                 blastRadius: computerState.blastRadius || computerState.lastResponse || 'Physical change on your local machine',
                 dangerLevel: computerState.dangerLevel || 'high',
-                confirmationTimeoutSeconds: computerState.confirmationTimeoutSeconds ?? 120,
-                timeoutSeconds: computerState.timeoutSeconds ?? 30,
-                onApprove: () => sendMessage('yes, confirm and send'),
-                onDecline: () => sendMessage('cancel action'),
               }}
               isMobileSticky={true}
             />
