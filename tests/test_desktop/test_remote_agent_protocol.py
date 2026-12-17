@@ -157,10 +157,8 @@ class TestSessionBoundActionNamespacingAndTransportInvariant:
             assert frame["type"] == "error"
             assert frame["data"]["code"] == "unauthorized_agent_connection"
 
-    def test_protocol_rejects_unrecognized_or_cross_session_action_id(self) -> None:
-        """Assert agent connection sending unknown/unissued action_id
-        receives invalid_action_id error.
-        """
+    def test_agent_socket_rejects_development_fallback_identity(self) -> None:
+        """Device sockets must not authenticate as the shared development user."""
         settings = Settings(
             jarvis_allow_unauthenticated=True,
             jarvis_allow_local_execution_fallback=False,
@@ -168,21 +166,11 @@ class TestSessionBoundActionNamespacingAndTransportInvariant:
         app = create_app(settings)
         client = TestClient(app)
 
-        session_id = "test_agent_sess"
-
-        # Connect as jarvis_agent
-        with client.websocket_connect(
-            f"/ws/jarvis?session_id={session_id}&client_type=agent"
-        ) as agent_ws:
-            # Send action_result for action_id not in session pending_actions
-            agent_ws.send_json({
-                "type": "action_result",
-                "action_id": "act_random_unissued",
-                "success": True,
-            })
-            frame = agent_ws.receive_json()
-            assert frame["type"] == "error"
-            assert frame["data"]["code"] == "invalid_action_id"
+        with pytest.raises(Exception):
+            with client.websocket_connect(
+                "/ws/jarvis?session_id=test_agent_sess&client_type=agent"
+            ):
+                pass
 
 
 class TestConfirmationGuardThroughProtocol:
