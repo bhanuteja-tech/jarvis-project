@@ -437,6 +437,8 @@ class LLMComputerAgent:
                     step_id=f"step_{iteration + 1}",
                     description=validation.confirmation_prompt,
                     prompt=validation.confirmation_prompt,
+                    tool=tool_name,
+                    arguments=validation.arguments,
                     params=validation.arguments,
                     task_id=task_id,
                     generation=task_gen,
