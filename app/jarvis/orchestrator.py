@@ -1331,6 +1331,7 @@ class JarvisOrchestrator:
                     window_controller=session_context.window_controller,
                     screen_observer=session_context.screen_observer,
                     state=session_context.computer_state,
+                    ui_automation=session_context.ui_automation,
                 )
             agent = LLMComputerAgent(
                 state=getattr(session_context, "computer_state", None),
