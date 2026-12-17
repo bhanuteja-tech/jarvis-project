@@ -137,9 +137,9 @@ class AgentDeviceORM(Base):
         default=uuid.uuid4,
         server_default=sa.text("gen_random_uuid()"),
     )
-    user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
-    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -147,6 +147,7 @@ class AgentDeviceORM(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
     __table_args__ = (
+        sa.UniqueConstraint("token_hash", name="uq_agent_devices_token_hash"),
         sa.Index("ix_agent_devices_user_id", "user_id"),
         sa.Index("ix_agent_devices_token_hash", "token_hash", unique=True),
     )
