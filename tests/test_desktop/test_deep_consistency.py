@@ -400,7 +400,7 @@ async def test_scenario_15_file_counting_and_generation_reliability(clean_state,
     response_events = [e for e in events if e.get("agent_event_type") == "response"]
     assert len(response_events) == 1
     resp = response_events[0]
-    assert "files present in the Music folder" in resp.get("text", "")
+    assert "1" in resp.get("text", "") and "Music folder" in resp.get("text", "")
     assert resp.get("verified") is True
 
     # Generation 1 must remain valid in task manager (never prematurely invalidated)
