@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -471,10 +471,39 @@ class TestAgentDisconnectionAndReconnectionRecovery:
     """Verifies disconnect grace period, reconnect replan, and duplicate rejection."""
 
     @pytest.fixture(autouse=True)
-    def setup_stores(self) -> None:
+    def setup_stores(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Give reconnect tests a stable authenticated user and enrolled device verifier."""
+        from types import SimpleNamespace
+        import app.api.routes.devices as devices_routes
+        import app.auth.dependencies as auth_dependencies
         from app.api.routes.jarvis import reset_stores_for_tests
 
         reset_stores_for_tests()
+        monkeypatch.setattr(
+            auth_dependencies,
+            "authenticate_websocket",
+            AsyncMock(return_value="reconnect-test-user"),
+        )
+        monkeypatch.setattr(
+            devices_routes,
+            "verify_device_credential",
+            lambda db, *, user_id, device_id, credential: (
+                SimpleNamespace(id=UUID(device_id))
+                if user_id == "reconnect-test-user" and credential == "test-device-secret"
+                else None
+            ),
+        )
+
+    @staticmethod
+    def agent_connection(client: TestClient, session_id: str, device_id: str):
+        """Connect with test-only JWT identity and a device credential fixture."""
+        return client.websocket_connect(
+            f"/ws/jarvis?session_id={session_id}&client_type=agent&device_id={device_id}",
+            headers={
+                "Authorization": "Bearer test-access-token",
+                "X-Agent-Credential": "test-device-secret",
+            },
+        )
 
     def test_transient_disconnect_within_grace_period_does_not_cancel_action(self) -> None:
         """Transient disconnect within grace period does not fail in-flight action."""
@@ -486,12 +515,11 @@ class TestAgentDisconnectionAndReconnectionRecovery:
         )
         app = create_app(settings)
         session_id = "test_transient_sess"
+        device_id = str(uuid4())
 
         with TestClient(app) as client:
             # 1. Connect agent
-            with client.websocket_connect(
-                f"/ws/jarvis?session_id={session_id}&client_type=agent"
-            ):
+            with self.agent_connection(client, session_id, device_id):
                 from app.api.routes.jarvis import _session_store
 
                 sess = _session_store.get(session_id)
@@ -515,9 +543,7 @@ class TestAgentDisconnectionAndReconnectionRecovery:
             assert ctx.disconnect_timer is not None
 
             # 2. Reconnect agent before 2.0s grace period expires
-            with client.websocket_connect(
-                f"/ws/jarvis?session_id={session_id}&client_type=agent"
-            ) as ws2:
+            with self.agent_connection(client, session_id, device_id) as ws2:
                 assert ctx.agent_ws is not None
                 # Disconnect timer was cancelled
                 assert ctx.disconnect_timer is None
@@ -548,11 +574,10 @@ class TestAgentDisconnectionAndReconnectionRecovery:
         )
         app = create_app(settings)
         session_id = "test_expire_sess"
+        device_id = str(uuid4())
 
         with TestClient(app) as client:
-            with client.websocket_connect(
-                f"/ws/jarvis?session_id={session_id}&client_type=agent"
-            ):
+            with self.agent_connection(client, session_id, device_id):
                 from app.api.routes.jarvis import _session_store
 
                 sess = _session_store.get(session_id)
@@ -580,11 +605,10 @@ class TestAgentDisconnectionAndReconnectionRecovery:
         settings = Settings(jarvis_allow_unauthenticated=True)
         app = create_app(settings)
         session_id = "test_dup_agent_sess"
+        device_id = str(uuid4())
 
         with TestClient(app) as client:
-            with client.websocket_connect(
-                f"/ws/jarvis?session_id={session_id}&client_type=agent"
-            ):
+            with self.agent_connection(client, session_id, device_id):
                 from app.api.routes.jarvis import _session_store
 
                 sess = _session_store.get(session_id)
@@ -593,9 +617,7 @@ class TestAgentDisconnectionAndReconnectionRecovery:
                 assert ctx.agent_ws is not None
 
                 # Attempt second agent connection
-                with client.websocket_connect(
-                    f"/ws/jarvis?session_id={session_id}&client_type=agent"
-                ) as ws2:
+                with self.agent_connection(client, session_id, device_id) as ws2:
                     frame = ws2.receive_json()
                     assert frame["type"] == "error"
                     assert frame["data"]["code"] == "duplicate_agent_registration"
@@ -614,19 +636,19 @@ class TestAgentDisconnectionAndReconnectionRecovery:
         )
         app = create_app(settings)
         session_id = "test_device_hijack_sess"
+        device_a = str(uuid4())
+        device_b = str(uuid4())
 
         with TestClient(app) as client:
             # 1. Device A connects and registers an in-flight pending action
-            with client.websocket_connect(
-                f"/ws/jarvis?session_id={session_id}&client_type=agent&device_id=dev_laptop_A"
-            ):
+            with self.agent_connection(client, session_id, device_a):
                 from app.api.routes.jarvis import _session_store
 
                 sess = _session_store.get(session_id)
                 assert sess is not None
                 ctx = sess.session_context
                 assert ctx.agent_ws is not None
-                assert ctx.agent_device_id == "dev_laptop_A"
+                assert ctx.agent_device_id == device_a
 
                 loop = asyncio.new_event_loop()
                 fut = loop.create_future()
@@ -640,27 +662,23 @@ class TestAgentDisconnectionAndReconnectionRecovery:
 
             assert ctx.agent_ws is None
             assert ctx.disconnect_timer is not None
-            assert ctx.agent_device_id == "dev_laptop_A"
+            assert ctx.agent_device_id == device_a
             assert not fut.done()
 
             # 2. Device B (same user/session, different device_id) attempts to bind within grace
-            with client.websocket_connect(
-                f"/ws/jarvis?session_id={session_id}&client_type=agent&device_id=dev_desktop_B"
-            ) as ws_b:
+            with self.agent_connection(client, session_id, device_b) as ws_b:
                 frame = ws_b.receive_json()
                 assert frame["type"] == "error"
                 assert frame["data"]["code"] == "duplicate_agent_registration"
-                assert "reserved for device 'dev_laptop_A'" in frame["data"]["message"]
+                assert f"reserved for device '{device_a}'" in frame["data"]["message"]
 
             # Verify Device B was rejected: slot still belongs to Device A, action still pending
             assert ctx.agent_ws is None
-            assert ctx.agent_device_id == "dev_laptop_A"
+            assert ctx.agent_device_id == device_a
             assert not fut.done()
 
             # 3. Device A reconnects with its legitimate device_id before grace expires
-            with client.websocket_connect(
-                f"/ws/jarvis?session_id={session_id}&client_type=agent&device_id=dev_laptop_A"
-            ) as ws_a:
+            with self.agent_connection(client, session_id, device_a) as ws_a:
                 assert ctx.agent_ws is not None
                 assert ctx.disconnect_timer is None
                 assert not fut.done()
@@ -688,6 +706,7 @@ class TestAgentDisconnectionAndReconnectionRecovery:
         from app.api.routes.jarvis import _session_store
 
         session_id = "test_replan_sess"
+        device_id = str(uuid4())
         sess = _session_store.get_or_create(session_id, domain="computer")
         ctx = sess.session_context
 
@@ -711,9 +730,7 @@ class TestAgentDisconnectionAndReconnectionRecovery:
         app = create_app(settings)
         client = TestClient(app)
 
-        with client.websocket_connect(
-            f"/ws/jarvis?session_id={session_id}&client_type=agent"
-        ) as ws:
+        with self.agent_connection(client, session_id, device_id) as ws:
             loaded_sess = _session_store.get(session_id)
             assert loaded_sess is not None
             loaded_ctx = loaded_sess.session_context
