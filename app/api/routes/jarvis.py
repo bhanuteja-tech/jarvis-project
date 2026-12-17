@@ -175,6 +175,7 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
         if device is None:
             await websocket.close(code=1008, reason="Invalid agent device credential")
             return
+        authenticated_device_id = str(device.id)
     try:
         if forced_domain in ("career", "computer"):
             # Domain-exclusive endpoint: lock the session to the forced domain.
