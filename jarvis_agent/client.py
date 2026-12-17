@@ -369,6 +369,7 @@ class JarvisAgentClient:
 __all__ = [
     "JarvisAgentClient",
     "get_or_create_device_id",
-    "load_device_credential",\n    "load_device_id",\n    "load_device_id",
+    "load_device_credential",
+    "load_device_id",
     "save_device_identity",
 ]
