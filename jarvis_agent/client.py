@@ -55,10 +55,8 @@ def get_or_create_device_id(storage_path: Path | None = None) -> str:
 def _write_secret(path: Path, value: str) -> None:
     """Atomically persist a secret with owner-only permissions."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    try:
+    if os.name != "nt":
         path.parent.chmod(0o700)
-    except OSError:
-        logger.warning("Could not restrict permissions on %s", path.parent)
     temp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
@@ -67,10 +65,8 @@ def _write_secret(path: Path, value: str) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_path, path)
-        try:
+        if os.name != "nt":
             path.chmod(0o600)
-        except OSError:
-            logger.warning("Could not restrict permissions on %s", path)
     finally:
         if temp_path.exists():
             temp_path.unlink()
@@ -306,7 +302,7 @@ class JarvisAgentClient:
                 raise
             except ConnectionClosed as exc:
                 logger.warning("Agent WebSocket closed (%s)", exc)
-            except (OSError, TimeoutError) as exc:
+            except Exception as exc:
                 logger.warning("Agent connection failed: %s", exc)
             finally:
                 self._ws = None
@@ -345,4 +341,9 @@ class JarvisAgentClient:
         return None
 
 
-__all__ = ["JarvisAgentClient", "get_or_create_device_id"]
+__all__ = [
+    "JarvisAgentClient",
+    "get_or_create_device_id",
+    "load_device_credential",
+    "save_device_identity",
+]
