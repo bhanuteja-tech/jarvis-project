@@ -161,19 +161,22 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
         from app.api.routes.devices import verify_device_credential
         from app.db.session import create_db_engine
 
+        engine = None
         try:
             engine = create_db_engine(current_settings.database_url)
-            with DBSession(bind=engine) as db:
+            with DBSession(bind=engine, expire_on_commit=False) as db:
                 device = verify_device_credential(
                     db,
                     user_id=user_id,
                     device_id=device_id,
                     credential=device_credential,
                 )
-            engine.dispose()
         except Exception:
             logger.exception("Agent device credential verification failed")
             device = None
+        finally:
+            if engine is not None:
+                engine.dispose()
         if device is None:
             await websocket.close(code=1008, reason="Invalid agent device credential")
             return
