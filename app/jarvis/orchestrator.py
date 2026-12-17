@@ -982,12 +982,20 @@ class JarvisOrchestrator:
                     await emitter.emit(ev.EventType.AGENT_COMPLETED, run_id=run_id)
                     return
 
-                # 4. Single-flight task management: cancel active task and invalidate generation
-                had_active = self._current_task is not None and not self._current_task.done()
+                # 4. Single-flight task management must be session-scoped,
+                # not orchestrator-scoped: each WebSocket owns its own orchestrator.
+                session_context = getattr(session, "session_context", None)
+                run_lock = getattr(session_context, "computer_run_lock", None)
+                shared_run_active = bool(run_lock is not None and run_lock.locked())
+                local_run_active = (
+                    self._current_task is not None and not self._current_task.done()
+                )
+                had_active = shared_run_active or local_run_active
                 if had_active:
-                    if hasattr(session, "computer_agent") and session.computer_agent is not None:
-                        session.computer_agent.cancel_current_task()
-                    await self._cancel(emitter, quiet=not had_active)
+                    agent = getattr(session, "computer_agent", None)
+                    if agent is not None:
+                        agent.cancel_current_task()
+                    await self._cancel(emitter, quiet=not local_run_active)
                     await emitter.emit(
                         ev.EventType.RUN_CANCELLED,
                         code="replaced_by_new_request",
@@ -1352,285 +1360,294 @@ class JarvisOrchestrator:
         )
 
         try:
-            async for agent_event in agent.run(
-                text,
-                is_voice=is_voice,
-                session=session,
-                generation=generation,
-            ):
-                etype = agent_event.get("agent_event_type", "")
+            session_context = getattr(session, "session_context", None)
+            run_lock = getattr(session_context, "computer_run_lock", None)
+            if run_lock is not None:
+                await run_lock.acquire()
+            try:
+                async for agent_event in agent.run(
+                    text,
+                    is_voice=is_voice,
+                    session=session,
+                    generation=generation,
+                ):
+                    etype = agent_event.get("agent_event_type", "")
 
-                if etype == "plan_ready":
-                    await emitter.emit(
-                        ev.EventType.COMPUTER_PLAN_READY,
-                        run_id=run_id,
-                        description=agent_event.get("description", ""),
-                        steps=agent_event.get("steps", []),
-                        step_count=agent_event.get("step_count", 0),
-                    )
-
-                elif etype == "step_start":
-                    await emitter.emit(
-                        ev.EventType.COMPUTER_STEP_START,
-                        run_id=run_id,
-                        step_id=agent_event.get("step_id"),
-                        step_idx=agent_event.get("step_idx", 0),
-                        total_steps=agent_event.get("total_steps", 1),
-                        description=agent_event.get("description", ""),
-                        tool=agent_event.get("tool", ""),
-                    )
-                    await emitter.emit(
-                        ev.EventType.COMPUTER_STEP_STARTED,
-                        run_id=run_id,
-                        step_id=agent_event.get("step_id"),
-                        step_idx=agent_event.get("step_idx", 0),
-                        total_steps=agent_event.get("total_steps", 1),
-                        description=agent_event.get("description", ""),
-                        tool=agent_event.get("tool", ""),
-                    )
-
-                elif etype == "thinking":
-                    await emitter.emit(
-                        ev.EventType.AGENT_THINKING,
-                        run_id=run_id,
-                        detail=(
-                            f"Laya: {agent_event.get('laya_decision')} "
-                            f"({agent_event.get('laya_confidence')}) | "
-                            f"LLM: {agent_event.get('llm_provider')} "
-                            f"({agent_event.get('llm_tier')})"
-                        ),
-                        task_id=agent_event.get("task_id"),
-                        generation=agent_event.get("generation"),
-                        laya_decision=agent_event.get("laya_decision"),
-                        laya_confidence=agent_event.get("laya_confidence"),
-                        llm_tier=agent_event.get("llm_tier"),
-                        llm_provider=agent_event.get("llm_provider"),
-                        llm_model=agent_event.get("llm_model"),
-                        route_reason=agent_event.get("route_reason"),
-                    )
-
-                elif etype == "step_done":
-                    c_state = agent_event.get("computer_state") or {}
-                    w_ctx = agent_event.get("web_context") or {}
-
-                    await emitter.emit(
-                        ev.EventType.COMPUTER_STEP_DONE,
-                        run_id=run_id,
-                        step_id=agent_event.get("step_id"),
-                        verified=agent_event.get("verified"),
-                        description=agent_event.get("description", ""),
-                        confidence=agent_event.get("confidence"),
-                        reason=agent_event.get("reason", ""),
-                    )
-                    if agent_event.get("verified"):
+                    if etype == "plan_ready":
                         await emitter.emit(
-                            ev.EventType.COMPUTER_STEP_VERIFIED,
+                            ev.EventType.COMPUTER_PLAN_READY,
+                            run_id=run_id,
+                            description=agent_event.get("description", ""),
+                            steps=agent_event.get("steps", []),
+                            step_count=agent_event.get("step_count", 0),
+                        )
+
+                    elif etype == "step_start":
+                        await emitter.emit(
+                            ev.EventType.COMPUTER_STEP_START,
                             run_id=run_id,
                             step_id=agent_event.get("step_id"),
+                            step_idx=agent_event.get("step_idx", 0),
+                            total_steps=agent_event.get("total_steps", 1),
+                            description=agent_event.get("description", ""),
+                            tool=agent_event.get("tool", ""),
+                        )
+                        await emitter.emit(
+                            ev.EventType.COMPUTER_STEP_STARTED,
+                            run_id=run_id,
+                            step_id=agent_event.get("step_id"),
+                            step_idx=agent_event.get("step_idx", 0),
+                            total_steps=agent_event.get("total_steps", 1),
+                            description=agent_event.get("description", ""),
+                            tool=agent_event.get("tool", ""),
+                        )
+
+                    elif etype == "thinking":
+                        await emitter.emit(
+                            ev.EventType.AGENT_THINKING,
+                            run_id=run_id,
+                            detail=(
+                                f"Laya: {agent_event.get('laya_decision')} "
+                                f"({agent_event.get('laya_confidence')}) | "
+                                f"LLM: {agent_event.get('llm_provider')} "
+                                f"({agent_event.get('llm_tier')})"
+                            ),
+                            task_id=agent_event.get("task_id"),
+                            generation=agent_event.get("generation"),
+                            laya_decision=agent_event.get("laya_decision"),
+                            laya_confidence=agent_event.get("laya_confidence"),
+                            llm_tier=agent_event.get("llm_tier"),
+                            llm_provider=agent_event.get("llm_provider"),
+                            llm_model=agent_event.get("llm_model"),
+                            route_reason=agent_event.get("route_reason"),
+                        )
+
+                    elif etype == "step_done":
+                        c_state = agent_event.get("computer_state") or {}
+                        w_ctx = agent_event.get("web_context") or {}
+
+                        await emitter.emit(
+                            ev.EventType.COMPUTER_STEP_DONE,
+                            run_id=run_id,
+                            step_id=agent_event.get("step_id"),
+                            verified=agent_event.get("verified"),
                             description=agent_event.get("description", ""),
                             confidence=agent_event.get("confidence"),
                             reason=agent_event.get("reason", ""),
                         )
-                    if c_state:
+                        if agent_event.get("verified"):
+                            await emitter.emit(
+                                ev.EventType.COMPUTER_STEP_VERIFIED,
+                                run_id=run_id,
+                                step_id=agent_event.get("step_id"),
+                                description=agent_event.get("description", ""),
+                                confidence=agent_event.get("confidence"),
+                                reason=agent_event.get("reason", ""),
+                            )
+                        if c_state:
+                            await emitter.emit(
+                                ev.EventType.COMPUTER_STATE_UPDATE,
+                                run_id=run_id,
+                                **c_state,
+                            )
+                        if w_ctx:
+                            await emitter.emit(
+                                ev.EventType.COMPUTER_CONTEXT_UPDATE,
+                                run_id=run_id,
+                                **w_ctx,
+                            )
+
+                    elif etype == "step_failed":
+                        c_state = agent_event.get("computer_state") or {}
+                        w_ctx = agent_event.get("web_context") or {}
+
                         await emitter.emit(
-                            ev.EventType.COMPUTER_STATE_UPDATE,
+                            ev.EventType.COMPUTER_STEP_FAILED,
                             run_id=run_id,
-                            **c_state,
+                            step_id=agent_event.get("step_id"),
+                            description=agent_event.get("description", ""),
+                            reason=agent_event.get("reason", ""),
                         )
-                    if w_ctx:
-                        await emitter.emit(
-                            ev.EventType.COMPUTER_CONTEXT_UPDATE,
-                            run_id=run_id,
-                            **w_ctx,
-                        )
-
-                elif etype == "step_failed":
-                    c_state = agent_event.get("computer_state") or {}
-                    w_ctx = agent_event.get("web_context") or {}
-
-                    await emitter.emit(
-                        ev.EventType.COMPUTER_STEP_FAILED,
-                        run_id=run_id,
-                        step_id=agent_event.get("step_id"),
-                        description=agent_event.get("description", ""),
-                        reason=agent_event.get("reason", ""),
-                    )
-                    if c_state:
-                        await emitter.emit(
-                            ev.EventType.COMPUTER_STATE_UPDATE,
-                            run_id=run_id,
-                            **c_state,
-                        )
-                    if w_ctx:
-                        await emitter.emit(
-                            ev.EventType.COMPUTER_CONTEXT_UPDATE,
-                            run_id=run_id,
-                            **w_ctx,
-                        )
-                    # Also emit as a legacy desktop_action_result for backward compat
-                    await emitter.emit(
-                        ev.EventType.DESKTOP_ACTION_RESULT,
-                        run_id=run_id,
-                        action=agent_event.get("tool", "computer_control"),
-                        success=False,
-                        message=agent_event.get("reason", ""),
-                        details={},
-                    )
-
-                elif etype == "needs_confirm":
-                    confirmation_data = {
-                        "step_id": agent_event.get("step_id"),
-                        "task_id": agent_event.get("task_id"),
-                        "tool": agent_event.get("tool", ""),
-                        "params": agent_event.get("arguments") or agent_event.get("params") or {},
-                        "description": agent_event.get("description", ""),
-                        "requires_confirmation": True,
-                        # This agent currently pauses but has no authenticated
-                        # continuation protocol. The UI must not imply approval works.
-                        "approval_available": False,
-                    }
-                    await emitter.emit(
-                        ev.EventType.COMPUTER_NEEDS_CONFIRM,
-                        run_id=run_id,
-                        **confirmation_data,
-                    )
-                    await emitter.emit(
-                        ev.EventType.CONFIRMATION_REQUIRED,
-                        run_id=run_id,
-                        **confirmation_data,
-                    )
-
-                elif etype == "task_started":
-                    await emitter.emit(
-                        ev.EventType.TASK_STARTED,
-                        run_id=run_id,
-                        task_id=agent_event.get("task_id"),
-                        generation=agent_event.get("generation"),
-                    )
-
-                elif etype == "circuit_breaker_tripped":
-                    await emitter.emit(
-                        ev.EventType.CIRCUIT_BREAKER_TRIPPED,
-                        run_id=run_id,
-                        task_id=agent_event.get("task_id"),
-                        generation=agent_event.get("generation"),
-                        reason=agent_event.get("reason", ""),
-                    )
-
-                elif etype == "task_completed":
-                    await emitter.emit(
-                        ev.EventType.TASK_COMPLETED,
-                        run_id=run_id,
-                        task_id=agent_event.get("task_id"),
-                        generation=agent_event.get("generation"),
-                        # Preserve an unknown verification state; never turn
-                        # an absent/None value into an implicit success.
-                        verified=agent_event.get("verified"),
-                    )
-
-                elif etype == "task_failed":
-                    await emitter.emit(
-                        ev.EventType.TASK_FAILED,
-                        run_id=run_id,
-                        task_id=agent_event.get("task_id"),
-                        generation=agent_event.get("generation"),
-                        reason=agent_event.get("reason", ""),
-                    )
-
-                elif etype == "task_cancelled":
-                    await emitter.emit(
-                        ev.EventType.TASK_CANCELLED,
-                        run_id=run_id,
-                        task_id=agent_event.get("task_id"),
-                        generation=agent_event.get("generation"),
-                    )
-
-                elif etype == "response":
-                    response_text = agent_event.get("text", "")
-                    verified = agent_event.get("verified")
-                    needs_confirm = agent_event.get("needs_confirm", False)
-                    c_state = agent_event.get("computer_state") or {}
-                    w_ctx = agent_event.get("web_context") or {}
-
-                    await emitter.emit(
-                        ev.EventType.COMPUTER_RESPONSE,
-                        run_id=run_id,
-                        text=response_text,
-                        verified=verified,
-                        needs_confirm=needs_confirm,
-                    )
-                    if agent_event.get("latency"):
-                        await emitter.emit(
-                            ev.EventType.LATENCY_METRICS,
-                            run_id=run_id,
-                            metrics=agent_event.get("latency"),
-                        )
-                    if c_state:
-                        await emitter.emit(
-                            ev.EventType.COMPUTER_STATE_UPDATE,
-                            run_id=run_id,
-                            **c_state,
-                        )
-                    if w_ctx:
-                        await emitter.emit(
-                            ev.EventType.COMPUTER_CONTEXT_UPDATE,
-                            run_id=run_id,
-                            **w_ctx,
-                        )
-
-                    # Emit as assistant_message so it shows up in chat + voice
-                    await self._speak(
-                        emitter, run_id, response_text,
-                        is_voice=is_voice, generation=generation,
-                        is_acknowledgment=needs_confirm,
-                    )
-
-                    if not needs_confirm:
-                        # Also emit legacy desktop result for existing frontend compat
+                        if c_state:
+                            await emitter.emit(
+                                ev.EventType.COMPUTER_STATE_UPDATE,
+                                run_id=run_id,
+                                **c_state,
+                            )
+                        if w_ctx:
+                            await emitter.emit(
+                                ev.EventType.COMPUTER_CONTEXT_UPDATE,
+                                run_id=run_id,
+                                **w_ctx,
+                            )
+                        # Also emit as a legacy desktop_action_result for backward compat
                         await emitter.emit(
                             ev.EventType.DESKTOP_ACTION_RESULT,
                             run_id=run_id,
-                            action="computer_control",
-                            success=bool(verified),
-                            message=response_text,
+                            action=agent_event.get("tool", "computer_control"),
+                            success=False,
+                            message=agent_event.get("reason", ""),
+                            details={},
+                        )
+
+                    elif etype == "needs_confirm":
+                        confirmation_data = {
+                            "step_id": agent_event.get("step_id"),
+                            "task_id": agent_event.get("task_id"),
+                            "tool": agent_event.get("tool", ""),
+                            "params": agent_event.get("arguments") or agent_event.get("params") or {},
+                            "description": agent_event.get("description", ""),
+                            "requires_confirmation": True,
+                            # This agent currently pauses but has no authenticated
+                            # continuation protocol. The UI must not imply approval works.
+                            "approval_available": False,
+                        }
+                        await emitter.emit(
+                            ev.EventType.COMPUTER_NEEDS_CONFIRM,
+                            run_id=run_id,
+                            **confirmation_data,
+                        )
+                        await emitter.emit(
+                            ev.EventType.CONFIRMATION_REQUIRED,
+                            run_id=run_id,
+                            **confirmation_data,
+                        )
+
+                    elif etype == "task_started":
+                        await emitter.emit(
+                            ev.EventType.TASK_STARTED,
+                            run_id=run_id,
+                            task_id=agent_event.get("task_id"),
+                            generation=agent_event.get("generation"),
+                        )
+
+                    elif etype == "circuit_breaker_tripped":
+                        await emitter.emit(
+                            ev.EventType.CIRCUIT_BREAKER_TRIPPED,
+                            run_id=run_id,
+                            task_id=agent_event.get("task_id"),
+                            generation=agent_event.get("generation"),
+                            reason=agent_event.get("reason", ""),
+                        )
+
+                    elif etype == "task_completed":
+                        await emitter.emit(
+                            ev.EventType.TASK_COMPLETED,
+                            run_id=run_id,
+                            task_id=agent_event.get("task_id"),
+                            generation=agent_event.get("generation"),
+                            # Preserve an unknown verification state; never turn
+                            # an absent/None value into an implicit success.
+                            verified=agent_event.get("verified"),
+                        )
+
+                    elif etype == "task_failed":
+                        await emitter.emit(
+                            ev.EventType.TASK_FAILED,
+                            run_id=run_id,
+                            task_id=agent_event.get("task_id"),
+                            generation=agent_event.get("generation"),
+                            reason=agent_event.get("reason", ""),
+                        )
+
+                    elif etype == "task_cancelled":
+                        await emitter.emit(
+                            ev.EventType.TASK_CANCELLED,
+                            run_id=run_id,
+                            task_id=agent_event.get("task_id"),
+                            generation=agent_event.get("generation"),
+                        )
+
+                    elif etype == "response":
+                        response_text = agent_event.get("text", "")
+                        verified = agent_event.get("verified")
+                        needs_confirm = agent_event.get("needs_confirm", False)
+                        c_state = agent_event.get("computer_state") or {}
+                        w_ctx = agent_event.get("web_context") or {}
+
+                        await emitter.emit(
+                            ev.EventType.COMPUTER_RESPONSE,
+                            run_id=run_id,
+                            text=response_text,
+                            verified=verified,
+                            needs_confirm=needs_confirm,
+                        )
+                        if agent_event.get("latency"):
+                            await emitter.emit(
+                                ev.EventType.LATENCY_METRICS,
+                                run_id=run_id,
+                                metrics=agent_event.get("latency"),
+                            )
+                        if c_state:
+                            await emitter.emit(
+                                ev.EventType.COMPUTER_STATE_UPDATE,
+                                run_id=run_id,
+                                **c_state,
+                            )
+                        if w_ctx:
+                            await emitter.emit(
+                                ev.EventType.COMPUTER_CONTEXT_UPDATE,
+                                run_id=run_id,
+                                **w_ctx,
+                            )
+
+                        # Emit as assistant_message so it shows up in chat + voice
+                        await self._speak(
+                            emitter, run_id, response_text,
+                            is_voice=is_voice, generation=generation,
+                            is_acknowledgment=needs_confirm,
+                        )
+
+                        if not needs_confirm:
+                            # Also emit legacy desktop result for existing frontend compat
+                            await emitter.emit(
+                                ev.EventType.DESKTOP_ACTION_RESULT,
+                                run_id=run_id,
+                                action="computer_control",
+                                success=bool(verified),
+                                message=response_text,
+                                details={
+                                    "verification": "VERIFIED" if verified else (
+                                        "UNVERIFIED" if verified is None else "FAILED"
+                                    ),
+                                    "step_results": agent_event.get("step_results", []),
+                                },
+                            )
+
+                    elif etype == "step_evaluated":
+                        obs = agent_event.get("observation") or {}
+                        await emitter.emit(
+                            ev.EventType.DESKTOP_ACTION_RESULT,
+                            run_id=run_id,
+                            action=agent_event.get("tool", "evaluate"),
+                            success=bool(agent_event.get("verified")),
+                            message=agent_event.get("reason", ""),
+                            task_id=agent_event.get("task_id"),
+                            generation=agent_event.get("generation"),
                             details={
-                                "verification": "VERIFIED" if verified else (
-                                    "UNVERIFIED" if verified is None else "FAILED"
-                                ),
-                                "step_results": agent_event.get("step_results", []),
+                                "verification": "VERIFIED" if agent_event.get("verified") else "FAILED",
+                                "application": obs.get("active_application"),
+                                "directory": obs.get("current_directory"),
+                                "url": obs.get("browser_url"),
                             },
                         )
 
-                elif etype == "step_evaluated":
-                    obs = agent_event.get("observation") or {}
-                    await emitter.emit(
-                        ev.EventType.DESKTOP_ACTION_RESULT,
-                        run_id=run_id,
-                        action=agent_event.get("tool", "evaluate"),
-                        success=bool(agent_event.get("verified")),
-                        message=agent_event.get("reason", ""),
-                        task_id=agent_event.get("task_id"),
-                        generation=agent_event.get("generation"),
-                        details={
-                            "verification": "VERIFIED" if agent_event.get("verified") else "FAILED",
-                            "application": obs.get("active_application"),
-                            "directory": obs.get("current_directory"),
-                            "url": obs.get("browser_url"),
-                        },
-                    )
+                    elif etype == "error":
+                        await emitter.emit(
+                            ev.EventType.COMPUTER_ERROR,
+                            run_id=run_id,
+                            message=agent_event.get("message", "Unknown computer agent error"),
+                        )
+                        await self._speak(
+                            emitter, run_id,
+                            f"I ran into an error: {agent_event.get('message', 'unknown error')}. "
+                            "Please try again.",
+                            is_voice=is_voice, generation=generation,
+                        )
 
-                elif etype == "error":
-                    await emitter.emit(
-                        ev.EventType.COMPUTER_ERROR,
-                        run_id=run_id,
-                        message=agent_event.get("message", "Unknown computer agent error"),
-                    )
-                    await self._speak(
-                        emitter, run_id,
-                        f"I ran into an error: {agent_event.get('message', 'unknown error')}. "
-                        "Please try again.",
-                        is_voice=is_voice, generation=generation,
-                    )
+            finally:
+                if run_lock is not None and run_lock.locked():
+                    run_lock.release()
 
         except Exception as exc:  # noqa: BLE001
             logger.exception("ComputerAgent failed unexpectedly: %s", exc)
