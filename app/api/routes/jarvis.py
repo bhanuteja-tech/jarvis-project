@@ -149,6 +149,9 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
         websocket.query_params.get("agent"),
     )
     if is_agent:
+        if user_id == "default":
+            await websocket.close(code=1008, reason="Authenticated user required for agent enrollment")
+            return
         # A client-supplied device_id is only a lookup key, never proof of identity.
         # The independent device secret must match an enrolled, non-revoked record
         # owned by the JWT-authenticated user.
