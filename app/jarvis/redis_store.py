@@ -29,6 +29,7 @@ from app.jarvis.sessions import (
     CareerSession,
     ComputerSession,
     Domain,
+    DomainViolation,
     InMemorySessionStore,
     Session,
 )
@@ -133,6 +134,12 @@ class RedisSessionStore:
         # Check existing
         existing = self.get(key)
         if existing is not None:
+            # Redis is authoritative in production; enforce the same boundary
+            # as InMemorySessionStore rather than bypassing ownership checks.
+            if existing.user_id != user_id:
+                raise PermissionError("Session does not belong to the authenticated user.")
+            if lock and existing.domain != domain:
+                raise DomainViolation(existing.domain, domain, action="session_reuse")
             if lock:
                 existing.lock_domain()
             return existing
