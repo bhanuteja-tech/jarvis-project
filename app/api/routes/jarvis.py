@@ -55,6 +55,11 @@ class _BoundedRunStore:
         return len(self._data)
 
 
+def _is_agent_client(client_type: str | None, agent_flag: str | None) -> bool:
+    """Return whether this WebSocket explicitly identifies as a device agent."""
+    return client_type == "agent" or agent_flag == "true"
+
+
 def _bounded_capacity() -> int:
     return int(getattr(get_settings(), "jarvis_max_stored_runs", 100))
 
@@ -138,9 +143,9 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
         return
 
     sid = websocket.query_params.get("session_id")
-    is_agent = (
-        websocket.query_params.get("client_type") == "agent"
-        or websocket.query_params.get("agent") == "true"
+    is_agent = _is_agent_client(
+        websocket.query_params.get("client_type"),
+        websocket.query_params.get("agent"),
     )
     try:
         if forced_domain in ("career", "computer"):
@@ -309,6 +314,24 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
 
             # Step 4: Handle agent registration
             if msg_type == "register_agent":
+                if not is_agent:
+                    from datetime import UTC, datetime
+
+                    await send({
+                        "type": "error",
+                        "seq": 0,
+                        "ts": datetime.now(UTC).isoformat(),
+                        "run_id": None,
+                        "data": {
+                            "code": "agent_client_required",
+                            "message": (
+                                "Agent registration is only accepted on a WebSocket "
+                                "authenticated as client_type=agent."
+                            ),
+                        },
+                    })
+                    continue
+
                 s_ctx = getattr(session, "session_context", None)
                 if s_ctx:
                     msg_data = message.get("data") or message
