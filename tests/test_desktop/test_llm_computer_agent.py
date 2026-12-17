@@ -413,7 +413,6 @@ async def test_scenario_17_send_hello_to_lohit_requires_confirmation(
     # Approval is bound to the exact payload shown in the pending request.
     pending = agent.state.pending_confirmation
     assert pending is not None
-    approved = {"tool": pending["tool"], "arguments": pending["arguments"]}
 
     # A tool-name/recipient-only approval must not authorize a regenerated payload.
     events_unbound = [
@@ -424,6 +423,7 @@ async def test_scenario_17_send_hello_to_lohit_requires_confirmation(
     ]
     assert not any(call[0] == "send_message" for call in mock_harness.executed_tools)
     assert agent.state.pending_confirmation is not None
+    assert any(ev.get("agent_event_type") == "confirmation_required" for ev in events_unbound)
 
     # Exact approval consumes the pending authorization and permits one execution.
     pending = agent.state.pending_confirmation
@@ -443,6 +443,9 @@ async def test_scenario_17_send_hello_to_lohit_requires_confirmation(
         ev async for ev in agent.run("Send hello to Lohit.", confirmed_action=approved)
     ]
     assert sum(call[0] == "send_message" for call in mock_harness.executed_tools) == 1
+    assert any(
+        ev.get("agent_event_type") == "confirmation_required" for ev in replay_events
+    )
 
 
 # ===========================================================================
