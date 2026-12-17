@@ -25,6 +25,8 @@ htmlcov/
 
 # --- Local runtime artifacts ---
 *.log
+*.db
+*.sqlite
 *.sqlite3
 
 # --- Operator-local configuration (never commit real registries) ---
@@ -43,5 +45,3 @@ frontend/node_modules/
 
 # --- Local personal resume files ---
 bhanu_teja_resume.txt
-
-
