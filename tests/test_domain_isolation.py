@@ -247,10 +247,9 @@ class TestWebSocketDomainEndpoints:
 
     def test_career_session_mode_setter_cannot_unlock(self) -> None:
         """Locked career session cannot be unlocked by sending mode='computer'."""
-        from app.api.routes.jarvis import reset_stores_for_tests
-        from app.api.routes.jarvis import _session_store
+        from app.api.routes import jarvis as jarvis_routes
 
-        reset_stores_for_tests()
+        jarvis_routes.reset_stores_for_tests()
         sid = "isolation-test-lock-check"
 
         with _client() as tc:
