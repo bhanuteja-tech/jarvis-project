@@ -124,3 +124,29 @@ class UserORM(Base):
         sa.DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
 
+
+
+class AgentDeviceORM(Base):
+    """Registered local desktop agent; only a hash of its long-lived secret is stored."""
+
+    __tablename__ = "agent_devices"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        sa.Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=sa.text("gen_random_uuid()"),
+    )
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_seen_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    __table_args__ = (
+        sa.Index("ix_agent_devices_user_id", "user_id"),
+        sa.Index("ix_agent_devices_token_hash", "token_hash", unique=True),
+    )
