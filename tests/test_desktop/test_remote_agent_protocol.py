@@ -644,13 +644,13 @@ class TestLocalAgentCredentialLifecycle:
         assert "sensitive-device-secret" not in url
         assert "token=" not in url
 
-    def test_agent_refuses_to_connect_without_enrollment(self) -> None:
+    def test_agent_refuses_to_connect_without_enrollment(self, tmp_path: Path) -> None:
         client = JarvisAgentClient(
             server_ws_url="ws://localhost:8000/ws/jarvis",
             session_id="session-1",
             access_token="jwt",
             device_id="device-id",
-            credential_path=Path("/tmp/jarvis-test-no-credential"),
+            credential_path=tmp_path / "device_credential",
         )
 
         with pytest.raises(RuntimeError, match="not enrolled"):
