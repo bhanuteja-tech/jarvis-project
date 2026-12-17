@@ -149,5 +149,4 @@ class AgentDeviceORM(Base):
     __table_args__ = (
         sa.UniqueConstraint("token_hash", name="uq_agent_devices_token_hash"),
         sa.Index("ix_agent_devices_user_id", "user_id"),
-        sa.Index("ix_agent_devices_token_hash", "token_hash", unique=True),
     )
