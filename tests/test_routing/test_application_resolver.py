@@ -16,7 +16,12 @@ def test_canonicalize_aliases():
     assert resolver.canonicalize("Windows Explorer") == "file_explorer"
 
 
-def test_resolve_known_applications():
+def test_resolve_known_applications(monkeypatch):
+    # Make the executable-discovery branch deterministic across Windows/Linux CI.
+    monkeypatch.setattr(
+        "app.routing.app_resolver.shutil.which",
+        lambda executable: "/usr/bin/code" if executable == "code.cmd" else None,
+    )
     resolver = default_app_resolver
     res_code = resolver.resolve("VS Code")
     assert res_code is not None
