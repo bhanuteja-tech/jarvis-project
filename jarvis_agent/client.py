@@ -44,8 +44,7 @@ def get_or_create_device_id(storage_path: Path | None = None) -> str:
 
     new_id = f"dev_{uuid.uuid4().hex[:16]}"
     try:
-        storage_dir.mkdir(parents=True, exist_ok=True)
-        storage_path.write_text(new_id, encoding="utf-8")
+        _write_secret(storage_path, new_id)
     except Exception as exc:
         logger.warning("Could not persist device_id to %s: %s", storage_path, exc)
 
