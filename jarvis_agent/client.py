@@ -72,6 +72,16 @@ def _write_secret(path: Path, value: str) -> None:
             temp_path.unlink()
 
 
+def load_device_id(path: Path | None = None) -> str | None:
+    """Load the server-issued enrolled device ID, if present."""
+    device_path = path or DEFAULT_DEVICE_DIR / "device_id"
+    try:
+        value = device_path.read_text(encoding="utf-8").strip()
+        return value or None
+    except FileNotFoundError:
+        return None
+
+
 def load_device_credential(path: Path | None = None) -> str | None:
     """Read the enrolled device credential without logging its contents."""
     credential_path = path or DEFAULT_DEVICE_DIR / "device_credential"
@@ -344,6 +354,6 @@ class JarvisAgentClient:
 __all__ = [
     "JarvisAgentClient",
     "get_or_create_device_id",
-    "load_device_credential",
+    "load_device_credential",\n    "load_device_id",
     "save_device_identity",
 ]
