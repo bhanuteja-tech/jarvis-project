@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+from uuid import uuid4
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -19,6 +20,7 @@ from app.desktop.dispatcher import (
     RemoteAgentDispatcher,
 )
 from app.jarvis.events import ActionResultPayload
+from app.jarvis.sessions import InMemorySessionStore
 from app.main import create_app
 from jarvis_agent.client import JarvisAgentClient, load_device_id
 from jarvis_agent.confirmation import MockConfirmationHandler
@@ -156,6 +158,82 @@ class TestSessionBoundActionNamespacingAndTransportInvariant:
             frame = ui_ws.receive_json()
             assert frame["type"] == "error"
             assert frame["data"]["code"] == "unauthorized_agent_connection"
+
+
+    def test_enrolled_device_can_register_and_only_its_socket_can_submit_results(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Exercise JWT identity + device credential + registration + result transport."""
+        import app.api.routes.devices as devices_routes
+        import app.api.routes.jarvis as jarvis_routes
+        import app.auth.dependencies as auth_dependencies
+
+        device_id = str(uuid4())
+        monkeypatch.setattr(
+            auth_dependencies,
+            "authenticate_websocket",
+            AsyncMock(return_value="authenticated-user"),
+        )
+        monkeypatch.setattr(
+            devices_routes,
+            "verify_device_credential",
+            MagicMock(return_value=MagicMock(id=device_id)),
+        )
+        monkeypatch.setattr(jarvis_routes, "_session_store", InMemorySessionStore())
+
+        app = create_app(Settings(jarvis_allow_unauthenticated=False))
+        client = TestClient(app)
+        headers = {
+            "Authorization": "Bearer test-access-token",
+            "X-Agent-Credential": "test-device-secret",
+        }
+        with client.websocket_connect(
+            f"/ws/jarvis?session_id=e2e-agent-session&client_type=agent&device_id={device_id}",
+            headers=headers,
+        ) as agent_ws:
+            agent_ws.send_json({
+                "type": "register_agent",
+                "data": {"device_id": device_id},
+            })
+            registered = agent_ws.receive_json()
+            assert registered["type"] == "agent_registered"
+            assert registered["data"]["device_id"] == device_id
+
+            agent_ws.send_json({
+                "type": "action_result",
+                "action_id": "act_not_issued",
+                "success": True,
+            })
+            rejected = agent_ws.receive_json()
+            assert rejected["type"] == "error"
+            assert rejected["data"]["code"] == "invalid_action_id"
+
+    def test_enrolled_device_socket_rejects_invalid_credential(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import app.api.routes.devices as devices_routes
+        import app.auth.dependencies as auth_dependencies
+
+        monkeypatch.setattr(
+            auth_dependencies,
+            "authenticate_websocket",
+            AsyncMock(return_value="authenticated-user"),
+        )
+        verify = MagicMock(return_value=None)
+        monkeypatch.setattr(devices_routes, "verify_device_credential", verify)
+
+        app = create_app(Settings(jarvis_allow_unauthenticated=False))
+        client = TestClient(app)
+        with pytest.raises(Exception):
+            with client.websocket_connect(
+                f"/ws/jarvis?session_id=bad-agent-session&client_type=agent&device_id={uuid4()}",
+                headers={
+                    "Authorization": "Bearer test-access-token",
+                    "X-Agent-Credential": "wrong-secret",
+                },
+            ):
+                pass
+        verify.assert_called_once()
 
     def test_agent_socket_rejects_development_fallback_identity(self) -> None:
         """Device sockets must not authenticate as the shared development user."""
