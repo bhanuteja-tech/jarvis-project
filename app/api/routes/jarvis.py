@@ -147,6 +147,33 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
         websocket.query_params.get("client_type"),
         websocket.query_params.get("agent"),
     )
+    if is_agent:
+        # A client-supplied device_id is only a lookup key, never proof of identity.
+        # The independent device secret must match an enrolled, non-revoked record
+        # owned by the JWT-authenticated user.
+        device_id = websocket.query_params.get("device_id")
+        device_credential = websocket.headers.get("x-agent-credential")
+        engine = getattr(app_settings, "db_engine", None) if app_settings else None
+        if not device_id or not device_credential or engine is None:
+            await websocket.close(code=1008, reason="Agent device authentication required")
+            return
+        from sqlalchemy.orm import Session as DBSession
+        from app.api.routes.devices import verify_device_credential
+
+        try:
+            with DBSession(bind=engine) as db:
+                device = verify_device_credential(
+                    db,
+                    user_id=user_id,
+                    device_id=device_id,
+                    credential=device_credential,
+                )
+        except Exception:
+            logger.exception("Agent device credential verification failed")
+            device = None
+        if device is None:
+            await websocket.close(code=1008, reason="Invalid agent device credential")
+            return
     try:
         if forced_domain in ("career", "computer"):
             # Domain-exclusive endpoint: lock the session to the forced domain.
