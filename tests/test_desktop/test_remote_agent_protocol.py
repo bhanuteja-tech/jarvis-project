@@ -224,15 +224,17 @@ class TestSessionBoundActionNamespacingAndTransportInvariant:
 
         app = create_app(Settings(jarvis_allow_unauthenticated=False))
         client = TestClient(app)
-        with pytest.raises(Exception):
-            with client.websocket_connect(
-                f"/ws/jarvis?session_id=bad-agent-session&client_type=agent&device_id={uuid4()}",
-                headers={
-                    "Authorization": "Bearer test-access-token",
-                    "X-Agent-Credential": "wrong-secret",
-                },
-            ):
-                pass
+        from starlette.websockets import WebSocketDisconnect
+
+        with client.websocket_connect(
+            f"/ws/jarvis?session_id=bad-agent-session&client_type=agent&device_id={uuid4()}",
+            headers={
+                "Authorization": "Bearer test-access-token",
+                "X-Agent-Credential": "wrong-secret",
+            },
+        ) as ws:
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_json()
         verify.assert_called_once()
 
     def test_agent_socket_rejects_development_fallback_identity(self) -> None:
@@ -244,11 +246,13 @@ class TestSessionBoundActionNamespacingAndTransportInvariant:
         app = create_app(settings)
         client = TestClient(app)
 
-        with pytest.raises(Exception):
-            with client.websocket_connect(
-                "/ws/jarvis?session_id=test_agent_sess&client_type=agent"
-            ):
-                pass
+        from starlette.websockets import WebSocketDisconnect
+
+        with client.websocket_connect(
+            "/ws/jarvis?session_id=test_agent_sess&client_type=agent"
+        ) as ws:
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_json()
 
 
 
@@ -824,7 +828,7 @@ class TestLocalAgentCredentialLifecycle:
             "message": "Opened browser",
             "cancelled": False,
             "details": {"application": "Chrome"},
-            "observation": {},
+            "observation": {"last_action": "open_application", "success": True},
         }
         harness.execute_command.assert_called_once_with(
             "open_application", {"application": "Chrome"}
