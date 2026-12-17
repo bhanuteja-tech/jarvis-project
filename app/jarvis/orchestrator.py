@@ -1477,17 +1477,26 @@ class JarvisOrchestrator:
                     )
 
                 elif etype == "needs_confirm":
+                    confirmation_data = {
+                        "step_id": agent_event.get("step_id"),
+                        "task_id": agent_event.get("task_id"),
+                        "tool": agent_event.get("tool", ""),
+                        "params": agent_event.get("arguments") or agent_event.get("params") or {},
+                        "description": agent_event.get("description", ""),
+                        "requires_confirmation": True,
+                        # This agent currently pauses but has no authenticated
+                        # continuation protocol. The UI must not imply approval works.
+                        "approval_available": False,
+                    }
                     await emitter.emit(
                         ev.EventType.COMPUTER_NEEDS_CONFIRM,
                         run_id=run_id,
-                        step_id=agent_event.get("step_id"),
-                        description=agent_event.get("description", ""),
+                        **confirmation_data,
                     )
                     await emitter.emit(
                         ev.EventType.CONFIRMATION_REQUIRED,
                         run_id=run_id,
-                        step_id=agent_event.get("step_id"),
-                        description=agent_event.get("description", ""),
+                        **confirmation_data,
                     )
 
                 elif etype == "task_started":
