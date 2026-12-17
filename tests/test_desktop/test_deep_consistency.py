@@ -328,11 +328,15 @@ def test_scenario_12_filesystem_search_routing(extractor, planner, clean_state):
 # ---------------------------------------------------------------------------
 # Scenario 13: Relative Folder Path Resolution
 # ---------------------------------------------------------------------------
-def test_scenario_13_relative_folder_path_resolution():
-    """Relative paths like Desktop/Music must resolve properly."""
+def test_scenario_13_relative_folder_path_resolution(tmp_path, monkeypatch):
+    """Relative paths like Desktop/Music must resolve properly on every OS."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    music_dir = tmp_path / "Desktop" / "Music"
+    music_dir.mkdir(parents=True)
+
     dc = DesktopController()
-    p = dc.resolve_folder_path("Music", parent="Desktop")
-    assert "Desktop" in str(p) or "Music" in str(p)
+    resolved = dc.resolve_folder_path("Music", parent="Desktop")
+    assert resolved == music_dir.resolve()
 
 
 # ---------------------------------------------------------------------------
@@ -358,11 +362,17 @@ async def test_scenario_14_structured_debug_telemetry(clean_state):
 # Scenario 15: File Counting & Voice Generation Reliability
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_scenario_15_file_counting_and_generation_reliability(clean_state):
+async def test_scenario_15_file_counting_and_generation_reliability(clean_state, tmp_path, monkeypatch):
     """'how many files are available in music' must plan count_directory_items with item_type=file,
     preserve incoming voice generation, format human speech, and verify cleanly.
     """
     from app.agent.task_manager import default_task_manager
+
+    # Provide a deterministic Music folder rather than relying on the CI runner's home.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    music_dir = tmp_path / "Music"
+    music_dir.mkdir()
+    (music_dir / "sample.txt").write_text("sample", encoding="utf-8")
 
     # 1. Extractor matches 'available in'
     extractor = ComputerIntentExtractor()
