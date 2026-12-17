@@ -37,6 +37,16 @@ def parse_args() -> argparse.Namespace:
         help="JWT Refresh Token for automatic token renewal",
     )
     parser.add_argument(
+        "--enroll-device",
+        action="store_true",
+        help="Enroll this installation before connecting (requires a valid JWT)",
+    )
+    parser.add_argument(
+        "--device-name",
+        default="Jarvis Desktop",
+        help="Human-readable device name used with --enroll-device",
+    )
+    parser.add_argument(
         "--device-id",
         default=None,
         help="Explicit device identifier (defaults to persistent device ID in ~/.jarvis/device_id)",
@@ -71,10 +81,10 @@ async def main() -> None:
         device_id=args.device_id,
         confirmation_handler=handler,
     )
-    logger.info("Connecting to %s for session %s...", args.url, args.session_id)
-    # Print connection URL for debugging
-    ws_url = client.build_ws_url()
-    logger.info("Ready. Connect target: %s", ws_url[:40] + "...")
+    if args.enroll_device:
+        await client.enroll_device(args.device_name)
+    logger.info("Starting local agent for session %s", args.session_id)
+    await client.run_forever()
 
 
 if __name__ == "__main__":
