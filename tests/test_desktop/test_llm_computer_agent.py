@@ -413,6 +413,11 @@ async def test_scenario_17_send_hello_to_lohit_requires_confirmation(
     # Approval is bound to the exact payload shown in the pending request.
     pending = agent.state.pending_confirmation
     assert pending is not None
+    request_event = next(
+        ev for ev in events_unconfirmed if ev.get("agent_event_type") == "needs_confirm"
+    )
+    assert request_event.get("tool") == pending["tool"]
+    assert request_event.get("arguments") == pending["arguments"]
 
     # A tool-name/recipient-only approval must not authorize a regenerated payload.
     events_unbound = [
