@@ -370,18 +370,34 @@ class LLMComputerAgent:
                 generation=task_gen,
             )
 
-            # Validate through Semantic Firewall
+            # Approval must authorize the exact pending payload, not merely
+            # a tool name. Otherwise a caller could approve one recipient and
+            # have a newly generated payload execute under that approval.
+            pending = self.state.pending_confirmation
+            approved_tool = (confirmed_action or {}).get("tool")
+            approved_arguments = (confirmed_action or {}).get("arguments")
+            pending_tool = pending.get("tool") if isinstance(pending, dict) else None
+            pending_arguments = pending.get("arguments") if isinstance(pending, dict) else None
+            tool_aliases_match = (
+                approved_tool == pending_tool == tool_name
+                or {approved_tool, pending_tool, tool_name}
+                <= {"send_message", "prepare_message"}
+            )
             is_confirmed = bool(
                 confirmed_action
-                and (
-                    confirmed_action.get("tool") == tool_name
-                    or {confirmed_action.get("tool"), tool_name}
-                    <= {"send_message", "prepare_message"}
-                )
+                and pending
+                and tool_aliases_match
+                and isinstance(approved_arguments, dict)
+                and approved_arguments == pending_arguments == raw_arguments
             )
-            if is_confirmed and tool_name == "prepare_message":
-                tool_name = "send_message"
+            if is_confirmed:
+                # One-time approval: consume before dispatch/validation so a
+                # replay cannot authorize a second side effect.
+                self.state.pending_confirmation = None
+                if tool_name == "prepare_message":
+                    tool_name = "send_message"
 
+            # Validate through Semantic Firewall
             validation = self.firewall.validate_tool_call(
                 tool_name=tool_name,
                 arguments=raw_arguments,
