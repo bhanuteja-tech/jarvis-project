@@ -230,10 +230,9 @@ class TestWebSocketDomainEndpoints:
 
     def test_ws_career_session_has_career_domain(self) -> None:
         """Session created via /ws/career is locked to domain='career'."""
-        from app.api.routes.jarvis import reset_stores_for_tests
-        from app.api.routes.jarvis import _session_store
+        from app.api.routes import jarvis as jarvis_routes
 
-        reset_stores_for_tests()
+        jarvis_routes.reset_stores_for_tests()
         sid = "isolation-test-career"
 
         with _client() as tc:
