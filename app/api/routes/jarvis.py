@@ -154,14 +154,15 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
         # owned by the JWT-authenticated user.
         device_id = websocket.query_params.get("device_id")
         device_credential = websocket.headers.get("x-agent-credential")
-        engine = getattr(app_settings, "db_engine", None) if app_settings else None
-        if not device_id or not device_credential or engine is None:
+        if not device_id or not device_credential or current_settings is None:
             await websocket.close(code=1008, reason="Agent device authentication required")
             return
         from sqlalchemy.orm import Session as DBSession
         from app.api.routes.devices import verify_device_credential
+        from app.db.session import create_db_engine
 
         try:
+            engine = create_db_engine(current_settings.database_url)
             with DBSession(bind=engine) as db:
                 device = verify_device_credential(
                     db,
@@ -169,6 +170,7 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
                     device_id=device_id,
                     credential=device_credential,
                 )
+            engine.dispose()
         except Exception:
             logger.exception("Agent device credential verification failed")
             device = None
