@@ -142,18 +142,23 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
         websocket.query_params.get("client_type") == "agent"
         or websocket.query_params.get("agent") == "true"
     )
-    if forced_domain in ("career", "computer"):
-        # Domain-exclusive endpoint: lock the session to the forced domain.
-        session = _session_store.get_or_create(
-            sid, user_id=user_id, domain=forced_domain, lock=True
-        )
-    else:
-        # Legacy shared endpoint: honour mode / agent query params.
-        ws_mode = websocket.query_params.get("mode")
-        domain_choice: Domain = "computer" if (is_agent or ws_mode == "computer") else "career"
-        session = _session_store.get_or_create(sid, user_id=user_id, domain=domain_choice)
-        if ws_mode in ("career", "computer"):
-            session.mode = ws_mode
+    try:
+        if forced_domain in ("career", "computer"):
+            # Domain-exclusive endpoint: lock the session to the forced domain.
+            session = _session_store.get_or_create(
+                sid, user_id=user_id, domain=forced_domain, lock=True
+            )
+        else:
+            # Legacy shared endpoint: honour mode / agent query params.
+            ws_mode = websocket.query_params.get("mode")
+            domain_choice: Domain = "computer" if (is_agent or ws_mode == "computer") else "career"
+            session = _session_store.get_or_create(sid, user_id=user_id, domain=domain_choice)
+            if ws_mode in ("career", "computer"):
+                session.mode = ws_mode
+    except (PermissionError, DomainViolation) as exc:
+        logger.warning("Rejected WebSocket session reuse: %s", exc)
+        await websocket.close(code=1008, reason="Session access denied")
+        return
 
     orchestrator = _get_orchestrator()
 
