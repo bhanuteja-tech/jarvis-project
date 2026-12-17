@@ -210,8 +210,6 @@ async def test_run_laya_benchmarks():
     out_path = Path("tests/test_laya/benchmark_results.json")
     out_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
-    root_out_path = Path("benchmark_results_laya.json")
-    root_out_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     assert accuracy >= 0.80, f"Benchmark accuracy {accuracy * 100:.1f}% below 80%"
     assert avg_latency < 50.0, f"System-1 latency {avg_latency:.2f}ms too high for fast decisions"
