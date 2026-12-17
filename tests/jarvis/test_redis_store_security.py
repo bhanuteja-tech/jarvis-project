@@ -50,3 +50,16 @@ def test_redis_locked_session_cannot_be_reused_from_another_domain() -> None:
         store.get_or_create(
             "shared-session", user_id="user-a", domain="career", lock=True
         )
+
+
+def test_redis_store_reuses_live_session_object_within_process() -> None:
+    store = _store()
+
+    first = store.get_or_create(
+        "shared-session", user_id="user-a", domain="computer", lock=True
+    )
+    second = store.get_or_create(
+        "shared-session", user_id="user-a", domain="computer", lock=True
+    )
+
+    assert second is first
