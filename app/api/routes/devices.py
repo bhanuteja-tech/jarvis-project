@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import hmac
 from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
@@ -104,3 +105,29 @@ def revoke_device(
         device.revoked_at = datetime.now(UTC)
         db.add(device)
         db.commit()
+
+
+def verify_device_credential(
+    db: DBSession, *, user_id: str, device_id: str, credential: str
+) -> AgentDeviceORM | None:
+    """Verify a device secret without accepting a client-supplied ID as identity."""
+    try:
+        parsed_id = UUID(device_id)
+    except (TypeError, ValueError):
+        return None
+    device = db.scalar(
+        select(AgentDeviceORM).where(
+            AgentDeviceORM.id == parsed_id,
+            AgentDeviceORM.user_id == user_id,
+            AgentDeviceORM.revoked_at.is_(None),
+        )
+    )
+    if device is None:
+        return None
+    candidate_hash = _token_hash(credential)
+    if not hmac.compare_digest(device.token_hash, candidate_hash):
+        return None
+    device.last_seen_at = datetime.now(UTC)
+    db.add(device)
+    db.commit()
+    return device
