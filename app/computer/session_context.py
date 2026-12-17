@@ -75,6 +75,8 @@ class SessionContext:
     typed_context: TypedContext = field(default_factory=TypedContext)
     circuit_breaker: ActionCircuitBreaker = field(default_factory=ActionCircuitBreaker)
     task_manager: TaskManager = field(default_factory=TaskManager)
+    # Shared by all WebSocket connections resolving this live session in one process.
+    computer_run_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     # Scoped credential vault (wired in __post_init__, never constructed unscoped)
     vault: BaseCredentialVault | None = field(default=None)
