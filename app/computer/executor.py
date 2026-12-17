@@ -379,21 +379,15 @@ class ComputerExecutor:
                     params={k: v for k, v in step.params.items() if k != "message_text"},
                     task_id=task.task_id,
                 )
-                harness_result = self._act(step, session=session)
+                # Fail closed: emitting a confirmation request is not itself
+                # authorization. Do not dispatch the high-risk action from this
+                # execution path until an explicit approval continuation is wired.
                 yield _make_agent_event(
-                    "step_done",
-                    step_id=step.step_id,
-                    tool=step.tool,
-                    success=harness_result.get("success", False),
-                    verified=None,
-                    description=step.description,
-                    message=harness_result.get("message", ""),
-                    needs_user_input=True,
+                    "response",
+                    text="This action requires your explicit approval. No action was executed.",
+                    verified=False,
+                    needs_confirm=True,
                     task_id=task.task_id,
-                )
-                response_text = harness_result.get("message", "")
-                yield _make_agent_event(
-                    "response", text=response_text, verified=None, needs_confirm=True, task_id=task.task_id
                 )
                 return
 
