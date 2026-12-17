@@ -195,7 +195,7 @@ export function LandingPage() {
                 </div>
               </div>
             ) : simState === 'declined' ? (
-              <div className="p-4 rounded bg-[#E2604E]/10 border border-[#E2604E]/30 text-xs space-y-2">
+              <div className="p-4 rounded bg-[#E2604E]/5 border border-[#E2604E]/30 text-xs space-y-2">
                 <div className="flex items-center gap-2 text-[#E2604E] font-medium">
                   <XCircle size={16} />
                   <span>Action declined by user — task aborted cleanly.</span>

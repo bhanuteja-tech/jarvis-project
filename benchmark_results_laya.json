@@ -1,9 +1,9 @@
 {
-  "benchmark_timestamp": 1790438905.519929,
+  "benchmark_timestamp": 1790524697.5696225,
   "total_cases": 10,
   "accurate_cases": 10,
   "accuracy_pct": 100.0,
-  "avg_laya_latency_ms": 0.34,
+  "avg_laya_latency_ms": 1.0,
   "escalation_count": 0,
   "escalation_rate_pct": 0.0,
   "results": [
@@ -15,7 +15,7 @@
       "expected": "filesystem",
       "confidence": 0.95,
       "accurate": true,
-      "laya_latency_ms": 0.5,
+      "laya_latency_ms": 2.09,
       "llm_route_tier": "LOCAL_FAST",
       "llm_model": "llama3.2:3b"
     },
@@ -27,7 +27,7 @@
       "expected": "browser",
       "confidence": 0.95,
       "accurate": true,
-      "laya_latency_ms": 0.38,
+      "laya_latency_ms": 0.89,
       "llm_route_tier": "LOCAL_FAST",
       "llm_model": "llama3.2:3b"
     },
@@ -39,7 +39,7 @@
       "expected": "application",
       "confidence": 0.95,
       "accurate": true,
-      "laya_latency_ms": 0.29,
+      "laya_latency_ms": 0.75,
       "llm_route_tier": "LOCAL_FAST",
       "llm_model": "llama3.2:3b"
     },
@@ -51,7 +51,7 @@
       "expected": "C:/Users/Music",
       "confidence": 0.5,
       "accurate": true,
-      "laya_latency_ms": 0.27,
+      "laya_latency_ms": 0.72,
       "llm_route_tier": "LOCAL_FAST",
       "llm_model": "llama3.2:3b"
     },
@@ -63,7 +63,7 @@
       "expected": "previous directory listing",
       "confidence": 0.5,
       "accurate": true,
-      "laya_latency_ms": 0.32,
+      "laya_latency_ms": 0.81,
       "llm_route_tier": "LOCAL_FAST",
       "llm_model": "llama3.2:3b"
     },
@@ -75,7 +75,7 @@
       "expected": "file_c.zip",
       "confidence": 0.96,
       "accurate": true,
-      "laya_latency_ms": 0.26,
+      "laya_latency_ms": 0.72,
       "llm_route_tier": "LOCAL_FAST",
       "llm_model": "llama3.2:3b"
     },
@@ -87,7 +87,7 @@
       "expected": "True",
       "confidence": 0.92,
       "accurate": true,
-      "laya_latency_ms": 0.36,
+      "laya_latency_ms": 0.76,
       "llm_route_tier": "LOCAL_FAST",
       "llm_model": "llama3.2:3b"
     },
@@ -99,7 +99,7 @@
       "expected": "count_directory_items",
       "confidence": 0.5,
       "accurate": true,
-      "laya_latency_ms": 0.35,
+      "laya_latency_ms": 0.76,
       "llm_route_tier": "LOCAL_FAST",
       "llm_model": "llama3.2:3b"
     },
@@ -111,7 +111,7 @@
       "expected": "True",
       "confidence": 0.92,
       "accurate": true,
-      "laya_latency_ms": 0.38,
+      "laya_latency_ms": 1.69,
       "llm_route_tier": "LOCAL_FAST",
       "llm_model": "llama3.2:3b"
     },
@@ -123,7 +123,7 @@
       "expected": "Lohit",
       "confidence": 0.95,
       "accurate": true,
-      "laya_latency_ms": 0.32,
+      "laya_latency_ms": 0.79,
       "llm_route_tier": "LOCAL_FAST",
       "llm_model": "llama3.2:3b"
     }

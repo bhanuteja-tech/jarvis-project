@@ -28,7 +28,7 @@ function StatusIndicator({ verified }: { verified: boolean | null }) {
   }
   if (verified === false) {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono text-[#E2604E] bg-[#E2604E]/10 border border-[#E2604E]/30">
+      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono text-[#E2604E] bg-[#E2604E]/5 border border-[#E2604E]/30">
         <XCircle size={12} />
         <span>Failed</span>
       </span>
@@ -159,7 +159,7 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
                               ? 'bg-[#D97736]/10 border-[#D97736]/40 text-[#E1E4EA]'
                               : isDone
                               ? result?.verified === false
-                                ? 'bg-[#E2604E]/10 border-[#E2604E]/30 text-[#E2604E]'
+                                ? 'bg-[#E2604E]/5 border-[#E2604E]/30 text-[#E2604E]'
                                 : 'bg-[#16191E] border-[#262B35] text-[#828997]'
                               : 'bg-[#0E1013] border-[#262B35]/60 text-[#828997]/60'
                           }`}

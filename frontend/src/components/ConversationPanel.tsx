@@ -498,7 +498,7 @@ export function ConversationPanel({ messages, onSendMessage, onResumeUpload }: C
             onClick={toggleVoiceSession}
             className={`px-3 py-1.5 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5 ${
               isVoiceActive
-                ? 'bg-[#E2604E]/15 text-[#E2604E] border-[#E2604E]/40 hover:bg-[#E2604E]/25'
+                ? 'bg-[#E2604E]/5 text-[#E2604E] border-[#E2604E]/30 hover:bg-[#E2604E]/10'
                 : 'bg-[#16191E] text-[#D97736] border-[#262B35] hover:bg-[#262B35]'
             }`}
           >
