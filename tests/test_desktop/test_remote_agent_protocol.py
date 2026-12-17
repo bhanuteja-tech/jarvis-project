@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -610,3 +611,47 @@ class TestAgentDisconnectionAndReconnectionRecovery:
             assert new_fut.done()
             assert new_fut.result().success is True
             assert new_fut.result().message == "Observed and executed"
+
+
+class TestLocalAgentCredentialLifecycle:
+    def test_device_credential_is_saved_with_restrictive_permissions(self, tmp_path: Path) -> None:
+        import stat
+
+        from jarvis_agent.client import load_device_credential, save_device_identity
+
+        save_device_identity("server-issued-uuid", "one-time-secret", directory=tmp_path)
+
+        assert load_device_credential(tmp_path / "device_credential") == "one-time-secret"
+        if os.name != "nt":
+            assert stat.S_IMODE((tmp_path / "device_credential").stat().st_mode) == 0o600
+            assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o700
+
+    def test_websocket_url_does_not_contain_authentication_secrets(self) -> None:
+        client = JarvisAgentClient(
+            server_ws_url="wss://example.test/ws/jarvis",
+            session_id="session-1",
+            access_token="sensitive-jwt",
+            device_id="device-uuid",
+            device_credential="sensitive-device-secret",
+        )
+
+        url = client.build_ws_url()
+
+        assert "session_id=session-1" in url
+        assert "client_type=agent" in url
+        assert "device_id=device-uuid" in url
+        assert "sensitive-jwt" not in url
+        assert "sensitive-device-secret" not in url
+        assert "token=" not in url
+
+    def test_agent_refuses_to_connect_without_enrollment(self) -> None:
+        client = JarvisAgentClient(
+            server_ws_url="ws://localhost:8000/ws/jarvis",
+            session_id="session-1",
+            access_token="jwt",
+            device_id="device-id",
+            credential_path=Path("/tmp/jarvis-test-no-credential"),
+        )
+
+        with pytest.raises(RuntimeError, match="not enrolled"):
+            asyncio.run(client.run_forever(reconnect=False))
