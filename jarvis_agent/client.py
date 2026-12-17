@@ -312,6 +312,12 @@ class JarvisAgentClient:
                 raise
             except ConnectionClosed as exc:
                 logger.warning("Agent WebSocket closed (%s)", exc)
+                if exc.code == 1008:
+                    self._running = False
+                    raise RuntimeError(
+                        "Agent authentication was rejected or the device was revoked; "
+                        "re-enroll or check the account before reconnecting."
+                    ) from exc
             except Exception as exc:
                 logger.warning("Agent connection failed: %s", exc)
             finally:
@@ -354,6 +360,6 @@ class JarvisAgentClient:
 __all__ = [
     "JarvisAgentClient",
     "get_or_create_device_id",
-    "load_device_credential",\n    "load_device_id",
+    "load_device_credential",\n    "load_device_id",\n    "load_device_id",
     "save_device_identity",
 ]
