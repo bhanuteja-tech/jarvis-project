@@ -510,3 +510,24 @@ def test_typed_context_no_fake_entities() -> None:
     assert ctx.filesystem_results[0].source == "filesystem"
     assert ctx.filesystem_results[1].ordinal == 2
     assert ctx.filesystem_results[1].type == "file"
+
+
+@pytest.mark.asyncio
+async def test_model_complete_decision_is_not_reported_as_verified(
+    agent: LLMComputerAgent,
+) -> None:
+    """A model completion claim alone is not evidence of computer-state success."""
+    async def complete_without_action(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        return ({"decision": "complete", "response": "Done."}, {})
+
+    agent._decide_next_action = complete_without_action  # type: ignore[method-assign]
+    events = [event async for event in agent.run("Open an application.")]
+
+    response = next(event for event in events if event.get("agent_event_type") == "response")
+    completed = next(event for event in events if event.get("agent_event_type") == "task_completed")
+    summary = next(event for event in events if event.get("agent_event_type") == "all_steps_done")
+
+    assert response["verified"] is None
+    assert completed["verified"] is None
+    assert summary["overall_success"] is None
+    assert summary["verified_count"] == 0

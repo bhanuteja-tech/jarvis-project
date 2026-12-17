@@ -323,22 +323,24 @@ class LLMComputerAgent:
                     task_id=task_id,
                     generation=task_gen,
                     text=final_response,
-                    verified=True,
+                    # A model's "complete" decision is not ground-truth evidence.
+                    # Keep the response useful, but do not report an action as verified.
+                    verified=None,
                     thought=thought,
                 )
                 yield _make_agent_event(
                     "task_completed",
                     task_id=task_id,
                     generation=task_gen,
-                    verified=True,
+                    verified=None,
                 )
                 yield _make_agent_event(
                     "all_steps_done",
                     task_id=task_id,
                     generation=task_gen,
-                    overall_success=True,
+                    overall_success=None,
                     total_steps=iteration + 1,
-                    verified_count=iteration + 1,
+                    verified_count=0,
                 )
                 return
 
