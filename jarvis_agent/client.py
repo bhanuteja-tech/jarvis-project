@@ -118,8 +118,13 @@ class JarvisAgentClient:
         self.server_ws_url = server_ws_url
         self.session_id = session_id
         self.access_token = access_token
-        self.device_id = device_id or get_or_create_device_id()
         self.credential_path = credential_path or DEFAULT_DEVICE_DIR / "device_credential"
+        # The enrolled device ID is stored beside its credential. Prefer it over
+        # generating a development ID so reconnects retain server identity.
+        stored_device_id = load_device_id(self.credential_path.parent / "device_id")
+        self.device_id = device_id or stored_device_id or get_or_create_device_id(
+            self.credential_path.parent / "device_id"
+        )
         self.device_credential = device_credential or load_device_credential(self.credential_path)
         self.refresh_token = refresh_token
         self.auth_base_url = auth_base_url or self._derive_http_base_url(server_ws_url)
