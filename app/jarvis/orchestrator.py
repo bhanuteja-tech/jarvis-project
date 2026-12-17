@@ -1318,17 +1318,24 @@ class JarvisOrchestrator:
             agent = session.computer_agent
         else:
             from app.computer.agent import LLMComputerAgent
+            from app.desktop.observer import ComputerObserver
 
-            # The active LLM computer agent must use the same per-session
-            # state and harness as the rest of the computer-control stack.
-            # Constructing it with defaults silently binds it to process-wide
-            # singletons, which can leak logical state across user sessions.
+            # Bind the active agent to this session's state, controllers,
+            # observer, and harness. Defaults here are process-wide singletons.
             session_context = (
                 getattr(session, "session_context", None) if session is not None else None
             )
+            observer = None
+            if session_context is not None:
+                observer = ComputerObserver(
+                    window_controller=session_context.window_controller,
+                    screen_observer=session_context.screen_observer,
+                    state=session_context.computer_state,
+                )
             agent = LLMComputerAgent(
                 state=getattr(session_context, "computer_state", None),
                 harness=getattr(session_context, "agent_harness", None),
+                observer=observer,
                 typed_context=getattr(session_context, "typed_context", None),
                 circuit_breaker=getattr(session_context, "circuit_breaker", None),
                 llm_router=getattr(session_context, "llm_router", None),
