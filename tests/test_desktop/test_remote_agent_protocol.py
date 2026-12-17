@@ -648,6 +648,49 @@ class TestLocalAgentCredentialLifecycle:
         assert client.device_credential == "device-secret"
         assert load_device_id(tmp_path / "device_id") == "server-device-uuid"
 
+
+    @pytest.mark.asyncio
+    async def test_inbound_action_request_returns_backend_action_result(self) -> None:
+        harness = MagicMock()
+        harness.execute_command.return_value = MagicMock(
+            success=True,
+            message="Opened browser",
+            details={"application": "Chrome"},
+        )
+        client = JarvisAgentClient(
+            server_ws_url="ws://localhost:8000/ws/jarvis",
+            session_id="session-protocol",
+            access_token="fake-token",
+            local_harness=harness,
+        )
+        message = {
+            "type": "action_request",
+            "seq": 1,
+            "data": {
+                "action_id": "act_protocol_1",
+                "session_id": "session-protocol",
+                "step_id": "step_1",
+                "tool": "open_application",
+                "params": {"application": "Chrome"},
+            },
+        }
+
+        result = await client.dispatch_inbound_message(message)
+
+        assert result == {
+            "type": "action_result",
+            "action_id": "act_protocol_1",
+            "step_id": "step_1",
+            "success": True,
+            "message": "Opened browser",
+            "cancelled": False,
+            "details": {"application": "Chrome"},
+            "observation": {},
+        }
+        harness.execute_command.assert_called_once_with(
+            "open_application", {"application": "Chrome"}
+        )
+
     def test_agent_refuses_to_connect_without_enrollment(self, tmp_path: Path) -> None:
         client = JarvisAgentClient(
             server_ws_url="ws://localhost:8000/ws/jarvis",
