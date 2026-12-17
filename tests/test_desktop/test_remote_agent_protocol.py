@@ -271,8 +271,9 @@ class TestRemoteActionRoundTrip:
             access_token="test-token",
             local_harness=harness,
         )
-        context = create_session_context(user_id="round-trip-user")
-        context.session_id = "round-trip-session"
+        context = create_session_context(
+            user_id="round-trip-user", session_id="round-trip-session"
+        )
 
         class InMemoryAgentSocket:
             async def send_json(self, envelope: dict) -> None:
