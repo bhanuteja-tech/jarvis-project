@@ -143,6 +143,7 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
         return
 
     sid = websocket.query_params.get("session_id")
+    authenticated_device_id: str | None = None
     is_agent = _is_agent_client(
         websocket.query_params.get("client_type"),
         websocket.query_params.get("agent"),
@@ -195,7 +196,7 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
     orchestrator = _get_orchestrator()
 
     # Step 4: Register jarvis_agent connection if requested via query params
-    req_device_id = websocket.query_params.get("device_id")
+    req_device_id = authenticated_device_id
     ctx = getattr(session, "session_context", None)
     if is_agent and ctx:
         existing_ws = getattr(ctx, "agent_ws", None)
@@ -362,7 +363,21 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
                 s_ctx = getattr(session, "session_context", None)
                 if s_ctx:
                     msg_data = message.get("data") or message
-                    msg_dev_id = msg_data.get("device_id") or websocket.query_params.get("device_id")
+                    msg_dev_id = authenticated_device_id
+                    supplied_device_id = msg_data.get("device_id")
+                    if supplied_device_id and supplied_device_id != authenticated_device_id:
+                        from datetime import UTC, datetime
+                        await send({
+                            "type": "error",
+                            "seq": 0,
+                            "ts": datetime.now(UTC).isoformat(),
+                            "run_id": None,
+                            "data": {
+                                "code": "device_identity_mismatch",
+                                "message": "Registration device_id does not match the authenticated device.",
+                            },
+                        })
+                        continue
                     existing_ws = getattr(s_ctx, "agent_ws", None)
                     is_active = (
                         existing_ws is not None
