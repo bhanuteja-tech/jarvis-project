@@ -251,6 +251,66 @@ class TestSessionBoundActionNamespacingAndTransportInvariant:
                 pass
 
 
+
+class TestRemoteActionRoundTrip:
+    @pytest.mark.asyncio
+    async def test_dispatcher_agent_round_trip_resolves_exact_pending_future(self) -> None:
+        """Exercise dispatcher -> wire envelope -> agent -> action_result -> future."""
+        from app.jarvis.events import ActionResultPayload
+        from app.desktop.dispatcher import RemoteAgentDispatcher
+
+        harness = MagicMock()
+        harness.execute_command.return_value = MagicMock(
+            success=True,
+            message="Browser opened",
+            details={"application": "Chrome"},
+        )
+        agent = JarvisAgentClient(
+            server_ws_url="ws://localhost:8000/ws/jarvis",
+            session_id="round-trip-session",
+            access_token="test-token",
+            local_harness=harness,
+        )
+        context = create_session_context(user_id="round-trip-user")
+        context.session_id = "round-trip-session"
+
+        class InMemoryAgentSocket:
+            async def send_json(self, envelope: dict) -> None:
+                response = await agent.dispatch_inbound_message(envelope)
+                assert response is not None
+                action_id = response["action_id"]
+                pending = context.pending_actions[action_id]
+                pending.set_result(ActionResultPayload(
+                    action_id=action_id,
+                    step_id=response["step_id"],
+                    success=response["success"],
+                    message=response["message"],
+                    cancelled=response["cancelled"],
+                    details=response["details"],
+                    observation=response["observation"],
+                ))
+
+        context.agent_ws = InMemoryAgentSocket()
+        dispatcher = RemoteAgentDispatcher(
+            session_context=context,
+            settings=Settings(jarvis_allow_local_execution_fallback=False),
+        )
+
+        result = await dispatcher.dispatch_action(
+            step_id="step-round-trip",
+            tool="open_application",
+            params={"application": "Chrome"},
+            timeout_seconds=2,
+        )
+
+        assert result.success is True
+        assert result.message == "Browser opened"
+        assert result.details == {"application": "Chrome"}
+        assert context.pending_actions == {}
+        harness.execute_command.assert_called_once_with(
+            "open_application", {"application": "Chrome"}
+        )
+
 class TestConfirmationGuardThroughProtocol:
     """Verifies Requirement #3: Threading confirmation guard through action_request."""
 
