@@ -1141,10 +1141,17 @@ class JarvisOrchestrator:
             )
 
             if plan.action == "help":
-                from app.jarvis.intent import GRAMMAR_HELP
+                from app.jarvis.intent import CAREER_HELP, COMPUTER_HELP, GRAMMAR_HELP
+
+                if getattr(session, "_domain_locked", False):
+                    help_text = (
+                        COMPUTER_HELP if session.domain == "computer" else CAREER_HELP
+                    )
+                else:
+                    help_text = GRAMMAR_HELP
 
                 await self._speak(
-                    emitter, run_id, GRAMMAR_HELP,
+                    emitter, run_id, help_text,
                     is_voice=is_voice, generation=generation,
                 )
                 await emitter.emit(ev.EventType.AGENT_COMPLETED, run_id=run_id)
@@ -1445,18 +1452,42 @@ class JarvisOrchestrator:
                     )
 
                 elif etype == "needs_confirm":
+                    confirm_timeout = float(
+                        getattr(self._settings, "jarvis_confirmation_timeout_seconds", 120.0)
+                    )
+                    exec_timeout = float(
+                        getattr(self._settings, "jarvis_remote_action_timeout_seconds", 30.0)
+                    )
+                    confirm_desc = agent_event.get("description", "")
+                    confirm_payload: dict[str, Any] = {
+                        "step_id": agent_event.get("step_id"),
+                        "task_id": agent_event.get("task_id"),
+                        "description": confirm_desc,
+                        "confirmation_prompt": confirm_desc,
+                        "params": agent_event.get("params") or {},
+                        "tool": agent_event.get("tool") or "",
+                        "requires_confirmation": True,
+                        "confirmation_timeout_seconds": confirm_timeout,
+                        "timeout_seconds": exec_timeout,
+                    }
                     await emitter.emit(
                         ev.EventType.COMPUTER_NEEDS_CONFIRM,
                         run_id=run_id,
-                        step_id=agent_event.get("step_id"),
-                        description=agent_event.get("description", ""),
+                        **confirm_payload,
                     )
                     await emitter.emit(
                         ev.EventType.CONFIRMATION_REQUIRED,
                         run_id=run_id,
-                        step_id=agent_event.get("step_id"),
-                        description=agent_event.get("description", ""),
+                        **confirm_payload,
                     )
+                    if confirm_desc:
+                        await self._speak(
+                            emitter,
+                            run_id,
+                            confirm_desc,
+                            is_voice=is_voice,
+                            generation=generation,
+                        )
 
                 elif etype == "task_started":
                     await emitter.emit(

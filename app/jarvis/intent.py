@@ -427,6 +427,26 @@ async def refine_intent_with_llm(text: str, llm: Any) -> Plan | None:
     return validate_structured_intent(payload)
 
 
+CAREER_HELP = (
+    "You can say:\n"
+    "**Career Intelligence:**\n"
+    "- find machine learning engineer in berlin\n"
+    "- tailor job 1   (or: use match 1)\n"
+    "- status\n"
+    "- analyze my resume\n"
+    "- help"
+)
+
+COMPUTER_HELP = (
+    "You can say:\n"
+    "**Computer Control:**\n"
+    "- open chrome / launch notepad / start calculator\n"
+    "- go to github.com / open youtube.com\n"
+    "- how many files are in music / open desktop\n"
+    "- take a screenshot / system info\n"
+    "- help"
+)
+
 GRAMMAR_HELP = (
     "You can say:\n"
     "**Career:**\n"
@@ -449,6 +469,8 @@ GRAMMAR_HELP = (
 __all__ = [
     "ALLOWED_ACTIONS",
     "AssistantLlmClient",
+    "CAREER_HELP",
+    "COMPUTER_HELP",
     "DisabledAssistantLlmClient",
     "Plan",
     "GRAMMAR_HELP",

@@ -418,6 +418,7 @@ class LLMComputerAgent:
                 yield _make_agent_event(
                     "needs_confirm",
                     step_id=f"step_{iteration + 1}",
+                    tool=tool_name,
                     description=validation.confirmation_prompt,
                     prompt=validation.confirmation_prompt,
                     params=validation.arguments,
@@ -1057,12 +1058,27 @@ class LLMComputerAgent:
         if "how many" in g or re.search(r"\bcount\b", g):
             item_type = "file" if "file" in g else "folder"
             target_dir = self.state.current_directory or "Desktop"
-            for prep in ("on my ", "in my ", "in ", "inside ", "available in ", "exist in "):
+            for prep in (
+                "available in my ",
+                "available in ",
+                "exist in my ",
+                "exist in ",
+                "inside my ",
+                "inside ",
+                "on my ",
+                "in my ",
+                "in ",
+            ):
                 if prep in g:
-                    clean_after = g.split(prep, 1)[1].strip().rstrip("?")
-                    after_prep = clean_after.replace("folder", "").strip()
+                    clean_after = g.split(prep, 1)[1].strip().rstrip("?.!")
+                    after_prep = re.sub(r"\s+(?:folder|directory)$", "", clean_after).strip()
+                    after_prep = re.sub(r"^the\s+", "", after_prep).strip()
                     if after_prep:
-                        target_dir = after_prep.title()
+                        target_dir = (
+                            after_prep
+                            if ("_" in after_prep or "-" in after_prep or "/" in after_prep or "\\" in after_prep)
+                            else after_prep.title()
+                        )
                         break
             return {
                 "decision": "tool_call",
