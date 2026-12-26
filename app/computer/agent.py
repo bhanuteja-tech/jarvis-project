@@ -19,6 +19,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -2711,8 +2712,49 @@ class LLMComputerAgent:
             )
 
         if tool_name == "count_directory_items":
+            details = harness_result.get("details") or {}
+            d_name = str(arguments.get("directory") or "Desktop").strip()
+            ok = bool(harness_result.get("success")) and details.get("success") is not False
+            inspected_dir = harness_result.get("directory") or details.get("directory") or ""
+            inspected_name = str(
+                harness_result.get("dir_name")
+                or details.get("dir_name")
+                or (Path(str(inspected_dir)).name if inspected_dir else "")
+            ).strip()
+            if not ok or not inspected_name:
+                return VerificationResult(
+                    success=False,
+                    confidence=0.0,
+                    reason=str(
+                        harness_result.get("message")
+                        or harness_result.get("error")
+                        or f"Directory '{d_name}' could not be inspected."
+                    ),
+                    details={"expected_target": d_name, "inspected_dir": inspected_name or None},
+                    task_id=task_id,
+                    generation=generation,
+                    expected=f"count items in {d_name}",
+                    observed="directory_not_found",
+                    evidence=harness_result,
+                )
+            if d_name.lower() not in inspected_name.lower() and (
+                Path(d_name).name.lower() != inspected_name.lower()
+            ):
+                return VerificationResult(
+                    success=False,
+                    confidence=0.0,
+                    reason=(
+                        f"Inspected directory '{inspected_name}' does not match "
+                        f"requested target '{d_name}'."
+                    ),
+                    details={"expected_target": d_name, "inspected_dir": inspected_name},
+                    task_id=task_id,
+                    generation=generation,
+                    expected=f"count items in {d_name}",
+                    observed=inspected_name,
+                    evidence=harness_result,
+                )
             cnt = harness_result.get("count", 0)
-            d_name = arguments.get("directory") or "Desktop"
             return self.verifier.verify_item_count(
                 expected_target=d_name,
                 count=cnt,

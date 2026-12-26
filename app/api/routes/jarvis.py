@@ -269,6 +269,8 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
         )
 
     async def send(envelope: dict[str, Any]) -> None:
+        if websocket.client_state != WebSocketState.CONNECTED:
+            return
         try:
             await websocket.send_json(envelope)
         except TypeError:
@@ -281,6 +283,9 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
 
             safe_text = json.dumps(envelope, default=_fallback_encoder, ensure_ascii=False)
             await websocket.send_text(safe_text)
+        except (RuntimeError, WebSocketDisconnect):
+            # Client closed the socket mid-stream; stop emitting cleanly.
+            return
         if (
             envelope.get("type") == "completed"
             and session.last_state is not None
