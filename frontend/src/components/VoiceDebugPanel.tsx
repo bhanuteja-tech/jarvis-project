@@ -4,7 +4,7 @@ import { Activity, Mic, Volume2, ShieldAlert, Cpu, Radio, Zap } from 'lucide-rea
 
 export function VoiceDebugPanel() {
   const [debugData, setDebugData] = useState<VoiceDebugData>(continuousVoiceController.getDebugData())
-  const [isMinimized, setIsMinimized] = useState<boolean>(false)
+  const [isMinimized, setIsMinimized] = useState<boolean>(true)
 
   useEffect(() => {
     const unsub = continuousVoiceController.subscribeDebug((data) => {
@@ -39,9 +39,13 @@ export function VoiceDebugPanel() {
   } = debugData
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 w-96 max-w-[calc(100vw-2rem)] rounded-2xl bg-zinc-950/95 border border-cyan-500/30 shadow-2xl backdrop-blur-xl text-xs font-mono text-zinc-300 overflow-hidden flex flex-col">
+    <div
+      className={`fixed bottom-3 right-3 z-50 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-zinc-950/95 border border-cyan-500/30 shadow-2xl backdrop-blur-xl text-xs font-mono text-zinc-300 overflow-hidden flex flex-col ${
+        isMinimized ? 'w-auto' : 'w-96'
+      }`}
+    >
       {/* Header */}
-      <div className="px-4 py-2.5 bg-gradient-to-r from-cyan-950/80 to-blue-950/80 border-b border-cyan-500/20 flex items-center justify-between">
+      <div className="px-3 py-2 bg-gradient-to-r from-cyan-950/80 to-blue-950/80 border-b border-cyan-500/20 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <span className="relative flex h-2.5 w-2.5">
             {isActive && (

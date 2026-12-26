@@ -4,6 +4,7 @@ import {
   Activity,
   Lock,
   Mail,
+  User,
   ArrowRight,
   ShieldCheck,
   Sparkles
@@ -119,22 +120,31 @@ export function AuthPage() {
 
             {isSignUp && (
               <div className="space-y-1">
-                <label className="text-xs font-medium text-jarvis-light block">Full Name</label>
-                <input
-                  type="text"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Alex Smith"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-jarvis-surface/60 border border-jarvis-border/50 text-white placeholder-jarvis-muted/50 text-xs focus:outline-none focus:border-blue-500 transition-colors"
-                />
+                <label htmlFor="auth-full-name" className="text-xs font-medium text-jarvis-light block">Full Name</label>
+                <div className="relative">
+                  <input
+                    id="auth-full-name"
+                    name="full_name"
+                    type="text"
+                    autoComplete="name"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Alex Smith"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-jarvis-surface/60 border border-jarvis-border/50 text-white placeholder-jarvis-muted/50 text-xs focus:outline-none focus:border-blue-500 transition-colors pl-9"
+                  />
+                  <User size={14} className="text-jarvis-muted absolute left-3 top-3" />
+                </div>
               </div>
             )}
 
             <div className="space-y-1">
-              <label className="text-xs font-medium text-jarvis-light block">Email Address</label>
+              <label htmlFor="auth-email" className="text-xs font-medium text-jarvis-light block">Email Address</label>
               <div className="relative">
                 <input
+                  id="auth-email"
+                  name="email"
                   type="email"
+                  autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="engineer@company.com"
@@ -147,7 +157,7 @@ export function AuthPage() {
 
             <div className="space-y-1">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-medium text-jarvis-light">Password</label>
+                <label htmlFor="auth-password" className="text-xs font-medium text-jarvis-light">Password</label>
                 {!isSignUp && (
                   <button type="button" className="text-[11px] text-cyan-400 hover:underline">
                     Forgot password?
@@ -156,7 +166,10 @@ export function AuthPage() {
               </div>
               <div className="relative">
                 <input
+                  id="auth-password"
+                  name="password"
                   type="password"
+                  autoComplete={isSignUp ? 'new-password' : 'current-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••••••"

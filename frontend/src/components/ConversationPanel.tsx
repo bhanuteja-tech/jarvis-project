@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Send, Mic, MicOff, Paperclip, Volume2, VolumeX, Square } from 'lucide-react'
+import { Activity, Send, Mic, MicOff, Paperclip, Volume2, VolumeX, Square } from 'lucide-react'
 import { useStore } from '../store/useStore'
 import type { Message } from '../hooks/useWebSocket'
 import { speakText, stopSpeaking } from '../utils/speech'
@@ -12,14 +12,17 @@ interface ConversationPanelProps {
   onResumeUpload: (file: File) => void
 }
 
-const QUICK_ACTIONS = [
-  'Open GitHub',
-  'Open YouTube',
-  'Open Browser',
+const CAREER_QUICK_ACTIONS = [
   'Find ML jobs in Bangalore',
   'Apply for ML Engineer Intern',
   'Analyze my resume',
   'Career advice',
+]
+
+const COMPUTER_QUICK_ACTIONS = [
+  'Open GitHub',
+  'Open YouTube',
+  'Open Browser',
   'Screenshot',
   'System info',
 ]
@@ -105,7 +108,9 @@ export function ConversationPanel({ messages, onSendMessage, onResumeUpload }: C
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const { isProcessing, resumeFileName } = useStore()
+  const { isProcessing, resumeFileName, appMode } = useStore()
+  const isComputerMode = appMode === 'computer'
+  const quickActions = isComputerMode ? COMPUTER_QUICK_ACTIONS : CAREER_QUICK_ACTIONS
 
   useEffect(() => {
     const unsub = continuousVoiceController.subscribe((st) => {
@@ -308,7 +313,7 @@ export function ConversationPanel({ messages, onSendMessage, onResumeUpload }: C
 
   return (
     <div
-      className="w-[380px] min-w-[320px] glass-strong flex flex-col border-r border-jarvis-border/30"
+      className="w-full md:w-[380px] md:min-w-[320px] shrink-0 glass-strong flex flex-col border-b md:border-b-0 md:border-r border-jarvis-border/30"
       onDrop={handleDrop}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -343,12 +348,14 @@ export function ConversationPanel({ messages, onSendMessage, onResumeUpload }: C
       <div className="flex-1 overflow-y-auto p-4 space-y-3 scrollbar-thin">
         {messages.length === 0 && (
           <div className="text-center py-12">
-            <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-blue-500/20 to-purple-500/20 flex items-center justify-center border border-jarvis-border/30">
-              <span className="text-2xl">🤖</span>
+            <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-blue-500/20 to-indigo-500/20 flex items-center justify-center border border-jarvis-border/40">
+              <Activity className="text-cyan-400" size={28} />
             </div>
             <p className="text-sm text-jarvis-light font-medium">Hello! I'm JARVIS</p>
             <p className="text-xs text-jarvis-muted mt-1 max-w-[260px] mx-auto leading-relaxed">
-              Your career intelligence assistant. Search jobs, analyze resumes, get matched, and tailor applications.
+              {isComputerMode
+                ? 'Your local computer control assistant. Open apps, navigate folders, browse the web, and execute verified actions.'
+                : 'Your career intelligence assistant. Search jobs, analyze resumes, get matched, and tailor applications.'}
             </p>
           </div>
         )}
@@ -434,25 +441,33 @@ export function ConversationPanel({ messages, onSendMessage, onResumeUpload }: C
       {/* Input Area */}
       <div className="p-3 border-t border-jarvis-border/30">
         <div className="flex items-center gap-2">
-          {/* File Upload */}
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            className="p-2 rounded-lg transition-all bg-jarvis-surface/50 text-jarvis-muted hover:text-jarvis-accent hover:bg-jarvis-surface"
-            title="Attach resume (PDF, DOCX, TXT, MD)"
-          >
-            <Paperclip size={18} />
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".pdf,.docx,.txt,.md"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0]
-              if (file) handleFileSelect(file)
-              e.target.value = '' // reset to allow re-uploading same file
-            }}
-          />
+          {/* File Upload (Career mode) */}
+          {!isComputerMode && (
+            <>
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className="p-2 rounded-lg transition-all bg-jarvis-surface/50 text-jarvis-muted hover:text-jarvis-accent hover:bg-jarvis-surface"
+                title="Attach resume (PDF, DOCX, TXT, MD)"
+                aria-label="Attach resume"
+              >
+                <Paperclip size={18} />
+              </button>
+              <input
+                ref={fileInputRef}
+                id="jarvis-resume-file"
+                name="resume_file"
+                type="file"
+                accept=".pdf,.docx,.txt,.md"
+                className="hidden"
+                aria-label="Upload resume file"
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  if (file) handleFileSelect(file)
+                  e.target.value = '' // reset to allow re-uploading same file
+                }}
+              />
+            </>
+          )}
 
           {/* Continuous Voice Session Toggle */}
           <button
@@ -471,12 +486,15 @@ export function ConversationPanel({ messages, onSendMessage, onResumeUpload }: C
           {/* Text Input */}
           <input
             ref={inputRef}
+            id="jarvis-chat-input"
+            name="chat_message"
             type="text"
+            aria-label={isComputerMode ? 'Computer control instruction' : 'Career assistant message'}
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Ask JARVIS anything..."
-            className="flex-1 bg-jarvis-surface/60 border border-jarvis-border/40 rounded-xl px-4 py-2.5 text-sm text-jarvis-light placeholder:text-jarvis-muted/50 focus:outline-none focus:border-jarvis-accent/50 focus:ring-1 focus:ring-jarvis-accent/30 transition-all"
+            placeholder={isComputerMode ? 'Command your computer...' : 'Ask JARVIS anything...'}
+            className="flex-1 min-w-0 bg-jarvis-surface/60 border border-jarvis-border/40 rounded-xl px-4 py-2.5 text-sm text-jarvis-light placeholder:text-jarvis-muted/50 focus:outline-none focus:border-jarvis-accent/50 focus:ring-1 focus:ring-jarvis-accent/30 transition-all"
           />
 
           {/* Send */}
@@ -515,7 +533,7 @@ export function ConversationPanel({ messages, onSendMessage, onResumeUpload }: C
             )}
           </button>
 
-          {QUICK_ACTIONS.map((action) => (
+          {quickActions.map((action) => (
             <button
               key={action}
               onClick={() => {

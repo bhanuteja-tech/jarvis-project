@@ -38,39 +38,39 @@ export function PublicNavbar() {
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between">
         {/* Brand Logo */}
-        <Link to="/" className="flex items-center gap-3 group focus:outline-none">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 via-indigo-600 to-violet-600 flex items-center justify-center shadow-lg shadow-blue-500/25 group-hover:scale-105 transition-transform">
+        <Link to="/" className="flex items-center gap-2.5 group focus:outline-none shrink-0 whitespace-nowrap">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 via-indigo-600 to-violet-600 flex items-center justify-center shadow-lg shadow-blue-500/25 group-hover:scale-105 transition-transform shrink-0">
             <Activity className="text-white" size={18} />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-base font-bold text-white tracking-wider font-mono">J.A.R.V.I.S</span>
-              <span className="text-[10px] uppercase font-semibold tracking-widest px-1.5 py-0.5 rounded bg-blue-500/10 text-cyan-400 border border-cyan-500/30">
+              <span className="text-base font-bold text-white tracking-wider font-mono whitespace-nowrap">J.A.R.V.I.S</span>
+              <span className="text-[10px] uppercase font-semibold tracking-widest px-1.5 py-0.5 rounded bg-blue-500/10 text-cyan-400 border border-cyan-500/30 whitespace-nowrap">
                 Agentic OS
               </span>
             </div>
-            <p className="text-[10px] text-jarvis-muted tracking-widest uppercase font-medium">Career Intelligence</p>
+            <p className="text-[10px] text-jarvis-muted tracking-widest uppercase font-medium whitespace-nowrap">Career Intelligence</p>
           </div>
         </Link>
 
         {/* Desktop Navigation Links */}
-        <nav className="hidden lg:flex items-center gap-1 xl:gap-2">
+        <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1.5 shrink-0">
           {NAV_LINKS.map((item) => {
             const active = location.pathname === item.to
             return (
               <Link
                 key={item.to}
                 to={item.to}
-                className={`relative px-3 py-1.5 rounded-lg text-xs font-medium tracking-wide transition-all ${
+                className={`relative px-2.5 py-1.5 rounded-lg text-xs font-medium tracking-wide transition-all whitespace-nowrap shrink-0 ${
                   active
                     ? 'text-white bg-jarvis-surface/70 border border-blue-500/30'
                     : 'text-jarvis-muted hover:text-white hover:bg-jarvis-surface/40'
                 }`}
               >
-                <span className="flex items-center gap-1.5">
+                <span className="flex items-center gap-1 whitespace-nowrap">
                   {item.label}
                   {item.badge && (
-                    <span className="flex items-center gap-0.5 text-[9px] font-semibold px-1 py-0.2 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">
+                    <span className="hidden xl:flex items-center gap-0.5 text-[9px] font-semibold px-1 py-0.2 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/20 whitespace-nowrap">
                       <Mic size={9} />
                       {item.badge}
                     </span>
@@ -88,23 +88,23 @@ export function PublicNavbar() {
         </nav>
 
         {/* Right Actions */}
-        <div className="hidden md:flex items-center gap-2.5">
+        <div className="hidden md:flex items-center gap-2 shrink-0 whitespace-nowrap">
           <Link
             to="/demo"
-            className="px-3 py-1.5 rounded-lg text-xs font-medium text-jarvis-muted hover:text-white bg-jarvis-surface/40 hover:bg-jarvis-surface border border-jarvis-border/40 transition-all flex items-center gap-1.5"
+            className="hidden xl:flex px-3 py-1.5 rounded-lg text-xs font-medium text-jarvis-muted hover:text-white bg-jarvis-surface/40 hover:bg-jarvis-surface border border-jarvis-border/40 transition-all items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Sparkles size={12} className="text-cyan-400" />
-            <span>Interactive Demo</span>
+            <span>Demo</span>
           </Link>
           <Link
             to="/login"
-            className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-jarvis-light hover:text-white hover:bg-jarvis-surface/60 transition-all"
+            className="px-3 py-1.5 rounded-lg text-xs font-medium text-jarvis-light hover:text-white hover:bg-jarvis-surface/60 transition-all whitespace-nowrap shrink-0"
           >
             Sign In
           </Link>
           <Link
             to="/app"
-            className="group relative inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-500 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-semibold shadow-lg shadow-blue-500/25 transition-all hover:scale-[1.02] active:scale-[0.98]"
+            className="group relative inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-500 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-semibold shadow-lg shadow-blue-500/25 transition-all hover:scale-[1.02] active:scale-[0.98] whitespace-nowrap shrink-0"
           >
             <span>Launch App</span>
             <ArrowRight size={13} className="group-hover:translate-x-0.5 transition-transform" />

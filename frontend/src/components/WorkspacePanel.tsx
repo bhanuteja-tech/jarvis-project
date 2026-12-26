@@ -89,7 +89,7 @@ export function WorkspacePanel({
                   </span>
                 )}
               </div>
-              <span className="tracking-wide uppercase">{tab.title}</span>
+              <span className="tracking-wide uppercase whitespace-nowrap">{tab.title}</span>
               {isActive && (
                 <motion.div
                   layoutId="workspace-indicator"

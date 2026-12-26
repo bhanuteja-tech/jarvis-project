@@ -41,8 +41,8 @@ export function ComputerDashboardApp() {
       <TopBar connectionStatus={connectionStatus} sessionId={sessionId} />
 
       {/* Main Content */}
-      <div className="flex-1 flex overflow-hidden relative">
-        {/* Left: Conversation Panel (shared across modes) */}
+      <div className="flex-1 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden relative">
+        {/* Left: Conversation Panel (mode-aware) */}
         <ConversationPanel
           messages={messages}
           onSendMessage={handleSendMessage}
@@ -50,14 +50,12 @@ export function ComputerDashboardApp() {
         />
 
         {/* Center: AI Core Visual */}
-        <div className="flex-shrink-0 flex items-center justify-center jarvis-core-bg relative"
-          style={{ width: '280px' }}
-        >
+        <div className="w-full lg:w-[340px] lg:flex-shrink-0 flex items-center justify-center jarvis-core-bg relative p-3 lg:p-4 border-b lg:border-b-0 lg:border-l border-jarvis-border/20">
           <AICore />
         </div>
 
         {/* Right: Computer Control Page */}
-        <div className="flex-1 min-w-0 overflow-hidden border-l border-jarvis-border/20">
+        <div className="flex-1 min-w-0 lg:overflow-hidden border-t lg:border-t-0 lg:border-l border-jarvis-border/20">
           <ComputerControlPage sendMessage={handleSendMessage} />
         </div>
       </div>

@@ -225,11 +225,14 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
           </div>
 
           {/* Bottom Command Input Bar */}
-          <div className="p-3 border-t border-[#262B35] bg-[#16191E]">
+          <div className="p-3 pb-14 border-t border-[#262B35] bg-[#16191E]">
             <div className="flex items-center gap-2">
               <input
                 ref={inputRef}
+                id="computer-instruct-input"
+                name="computer_instruction"
                 type="text"
+                aria-label="Instruct Jarvis"
                 placeholder="Instruct Jarvis... (e.g. 'Open ~/Desktop and find report.pdf')"
                 onKeyDown={handleKeyDown}
                 className="flex-1 px-3 py-2 rounded bg-[#0E1013] border border-[#262B35] text-xs text-[#E1E4EA] placeholder-[#828997] focus-visible:ring-2 focus-visible:ring-[#D97736] focus-visible:outline-none"
@@ -246,7 +249,7 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
         </div>
 
         {/* RIGHT COLUMN: MACHINE TELEMETRY & CONFIRMATION INTERLOCK (40%) */}
-        <div className="md:w-2/5 p-4 sm:p-6 space-y-4 overflow-y-auto scrollbar-thin bg-[#16191E]/40">
+        <div className="md:w-2/5 p-4 sm:p-6 pb-16 space-y-4 overflow-y-auto scrollbar-thin bg-[#16191E]/40">
           {/* Active OS Focus Telemetry Bay */}
           <div className="border border-[#262B35] bg-[#16191E] rounded p-4 space-y-3">
             <div className="flex items-center justify-between border-b border-[#262B35] pb-2 text-xs">

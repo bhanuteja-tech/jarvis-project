@@ -49,11 +49,11 @@ export function AICore() {
   return (
     <div className="w-full max-w-xl mx-auto rounded border border-[#262B35] bg-[#16191E] p-4 text-[#E1E4EA] select-none">
       {/* Top Header Rail */}
-      <div className="flex items-center justify-between border-b border-[#262B35] pb-3 text-xs">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262B35] pb-3 text-xs">
+        <div className="flex items-center gap-2 whitespace-nowrap">
           {/* Signal Indicator Dot */}
           <span
-            className={`w-2 h-2 rounded-full ${
+            className={`w-2 h-2 rounded-full shrink-0 ${
               isError
                 ? 'bg-[#E2604E]'
                 : isExecuting
@@ -69,13 +69,13 @@ export function AICore() {
           <span className="text-[#828997] font-mono text-[11px]">[{rawState}]</span>
         </div>
 
-        <div className="flex items-center gap-3 text-[#828997] font-mono text-[11px]">
-          <span className="flex items-center gap-1">
-            <Terminal size={12} className="text-[#828997]" />
+        <div className="flex items-center gap-3 text-[#828997] font-mono text-[11px] whitespace-nowrap">
+          <span className="flex items-center gap-1 whitespace-nowrap">
+            <Terminal size={12} className="text-[#828997] shrink-0" />
             <span>PID: verified</span>
           </span>
-          <span className="flex items-center gap-1">
-            <Mic size={12} className={isListening ? 'text-[#D97736]' : 'text-[#828997]'} />
+          <span className="flex items-center gap-1 whitespace-nowrap">
+            <Mic size={12} className={isListening ? 'text-[#D97736] shrink-0' : 'text-[#828997] shrink-0'} />
             <span>{isListening ? 'Audio live' : 'Muted'}</span>
           </span>
         </div>
