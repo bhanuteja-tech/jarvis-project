@@ -97,6 +97,12 @@ TOOL_ALIASES: dict[str, str] = {
     "rename": "rename_path",
     "move_file": "move_path",
     "copy_file": "copy_path",
+    "ui_tree": "inspect_ui",
+    "accessibility_tree": "inspect_ui",
+    "click_ui": "click_element",
+    "type_ui": "type_into_element",
+    "toggle_ui": "set_toggle",
+    "read_ui": "read_ui_text",
 }
 
 ARGUMENT_SYNONYMS: dict[str, list[str]] = {
@@ -330,6 +336,30 @@ class SemanticFirewall:
                             definition=definition,
                             rejection_reason=reason or f"Protected path blocked: {p_val}",
                         )
+
+        if canon_tool_name == "type_into_element" and not confirmed:
+            from app.desktop.accessibility import (
+                default_accessibility_provider,
+                is_sensitive_control,
+            )
+
+            eid = cleaned_args.get("element_id")
+            cached = (
+                default_accessibility_provider.get_cached_element(int(eid))
+                if eid is not None
+                else None
+            )
+            name_hint = str(cleaned_args.get("name") or "")
+            if (cached and cached.is_password) or is_sensitive_control(name=name_hint):
+                label = (cached.name if cached else name_hint) or "sensitive field"
+                return ToolValidationResult(
+                    valid=True,
+                    tool_name=canon_tool_name,
+                    arguments=cleaned_args,
+                    definition=definition,
+                    requires_confirmation=True,
+                    confirmation_prompt=f"Type into password/sensitive field '{label}'?",
+                )
 
         if definition.requires_confirmation and not confirmed:
             prompt = self._build_confirmation_prompt(canon_tool_name, cleaned_args)

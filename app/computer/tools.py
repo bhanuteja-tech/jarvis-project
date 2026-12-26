@@ -859,6 +859,76 @@ COMPUTER_TOOL_DEFINITIONS: list[ComputerToolDefinition] = [
         requires_confirmation=True,
         verification_strategy="tool_success",
     ),
+    # -----------------------------------------------------------------------
+    # Phase B: Accessibility-First UI Grounding (Windows UIA Indexed Tree)
+    # -----------------------------------------------------------------------
+    ComputerToolDefinition(
+        name="inspect_ui",
+        description="Inspect interactive UI controls in the active or named window as an indexed element list [1..N]. Password values are redacted.",
+        parameters={
+            "window": {"type": "string", "description": "Optional window title substring or 'active'."},
+            "max_elements": {"type": "integer", "description": "Maximum interactive elements to return (1..150)."},
+            "max_depth": {"type": "integer", "description": "Maximum accessibility tree depth (1..12)."},
+            "filter_text": {"type": "string", "description": "Optional substring to filter element names or roles."},
+        },
+        required_parameters=[],
+        risk_level="low",
+        side_effect_level=SideEffectLevel.READ_ONLY,
+        verification_strategy="tool_success",
+    ),
+    ComputerToolDefinition(
+        name="click_element",
+        description="Click or invoke an interactive UI element by indexed element_id (from inspect_ui) or name/role.",
+        parameters={
+            "element_id": {"type": "integer", "description": "Indexed element ID from the latest inspect_ui call."},
+            "name": {"type": "string", "description": "Optional control name substring fallback."},
+            "role": {"type": "string", "description": "Optional control role filter (e.g. button, tab, link)."},
+        },
+        required_parameters=[],
+        risk_level="medium",
+        side_effect_level=SideEffectLevel.REVERSIBLE,
+        verification_strategy="tool_success",
+    ),
+    ComputerToolDefinition(
+        name="type_into_element",
+        description="Type text into an indexed UI input element. Password/sensitive fields require explicit confirmation.",
+        parameters={
+            "element_id": {"type": "integer", "description": "Indexed element ID from inspect_ui."},
+            "name": {"type": "string", "description": "Optional input label substring fallback."},
+            "text": {"type": "string", "description": "Text to type into the field."},
+            "clear_first": {"type": "boolean", "description": "Clear existing text before typing."},
+            "press_enter": {"type": "boolean", "description": "Press Enter after typing."},
+        },
+        required_parameters=["text"],
+        risk_level="medium",
+        side_effect_level=SideEffectLevel.REVERSIBLE,
+        verification_strategy="tool_success",
+    ),
+    ComputerToolDefinition(
+        name="set_toggle",
+        description="Toggle or set a checkbox/switch UI element by element_id or name.",
+        parameters={
+            "element_id": {"type": "integer", "description": "Indexed element ID from inspect_ui."},
+            "name": {"type": "string", "description": "Optional toggle name substring fallback."},
+            "state": {"type": "boolean", "description": "Desired on/off state (omit to toggle)."},
+        },
+        required_parameters=[],
+        risk_level="medium",
+        side_effect_level=SideEffectLevel.REVERSIBLE,
+        verification_strategy="tool_success",
+    ),
+    ComputerToolDefinition(
+        name="read_ui_text",
+        description="Read text/value from an indexed UI element (password fields always return [REDACTED]).",
+        parameters={
+            "element_id": {"type": "integer", "description": "Indexed element ID from inspect_ui."},
+            "name": {"type": "string", "description": "Optional element name substring fallback."},
+        },
+        required_parameters=[],
+        risk_level="low",
+        side_effect_level=SideEffectLevel.READ_ONLY,
+        verification_strategy="tool_success",
+    ),
 ]
 
 COMPUTER_TOOLS_BY_NAME: dict[str, ComputerToolDefinition] = {

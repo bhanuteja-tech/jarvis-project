@@ -1255,6 +1255,60 @@ class LLMComputerAgent:
                 "arguments": {},
             }
 
+        # Phase B fast accessibility-first UI inspection & control commands
+        if g in {
+            "inspect ui",
+            "inspect screen",
+            "show ui elements",
+            "list ui elements",
+            "list buttons",
+            "show buttons",
+            "what is on screen",
+            "whats on screen",
+            "accessibility tree",
+        }:
+            filt = "button" if "button" in g else None
+            args_ui: dict[str, Any] = {}
+            if filt:
+                args_ui["filter_text"] = filt
+            return {
+                "decision": "tool_call",
+                "thought": "Inspecting interactive accessibility elements in the active window.",
+                "tool": "inspect_ui",
+                "arguments": args_ui,
+            }
+
+        m_click_id = re.match(r"click\s+(?:element\s+)?#?(\d+)$", g)
+        if m_click_id:
+            eid = int(m_click_id.group(1))
+            return {
+                "decision": "tool_call",
+                "thought": f"Clicking UI element [{eid}].",
+                "tool": "click_element",
+                "arguments": {"element_id": eid},
+            }
+
+        m_click_btn = re.match(r"click\s+(?:the\s+)?(.+?)\s+(button|tab|link|checkbox)$", clean_goal, re.IGNORECASE)
+        if m_click_btn:
+            name_q = m_click_btn.group(1).strip().strip("'\"")
+            role_q = m_click_btn.group(2).strip().lower()
+            return {
+                "decision": "tool_call",
+                "thought": f"Clicking {role_q} '{name_q}'.",
+                "tool": "click_element",
+                "arguments": {"name": name_q, "role": role_q},
+            }
+
+        m_type_id = re.match(r"type\s+['\"]?(.+?)['\"]?\s+(?:into|in)\s+(?:element\s+)?#?(\d+)$", clean_goal, re.IGNORECASE)
+        if m_type_id:
+            txt_q, eid_q = m_type_id.group(1).strip(), int(m_type_id.group(2))
+            return {
+                "decision": "tool_call",
+                "thought": f"Typing into UI element [{eid_q}].",
+                "tool": "type_into_element",
+                "arguments": {"element_id": eid_q, "text": txt_q},
+            }
+
         if g in {"sleep computer", "put computer to sleep", "sleep pc"}:
             return {
                 "decision": "tool_call",
@@ -2068,6 +2122,11 @@ class LLMComputerAgent:
             "hotkey",
             "lock_screen",
             "power_action",
+            "inspect_ui",
+            "click_element",
+            "type_into_element",
+            "set_toggle",
+            "read_ui_text",
         }:
             msg = str(last_act.result.get("message") or f"{last_act.tool} completed.")
             if last_act.tool == "list_windows":
@@ -3026,6 +3085,54 @@ class LLMComputerAgent:
                     str(arguments.get("destination_dir", "")),
                 )
             return default_filesystem_controller.trash_path(str(arguments.get("path", "")))
+
+        # Phase B: Accessibility-first UI grounding (Windows UIA indexed element tree).
+        if tool_name in {
+            "inspect_ui",
+            "click_element",
+            "type_into_element",
+            "set_toggle",
+            "read_ui_text",
+        }:
+            from app.desktop.accessibility import default_accessibility_provider
+
+            if tool_name == "inspect_ui":
+                return default_accessibility_provider.inspect_ui(
+                    arguments.get("window"),
+                    max_elements=int(arguments.get("max_elements", 80)),
+                    max_depth=int(arguments.get("max_depth", 6)),
+                    filter_text=arguments.get("filter_text"),
+                )
+            if tool_name == "click_element":
+                eid = arguments.get("element_id")
+                return default_accessibility_provider.click_element(
+                    int(eid) if eid is not None else None,
+                    name=arguments.get("name"),
+                    role=arguments.get("role"),
+                )
+            if tool_name == "type_into_element":
+                eid = arguments.get("element_id")
+                return default_accessibility_provider.type_into_element(
+                    str(arguments.get("text", "")),
+                    element_id=int(eid) if eid is not None else None,
+                    name=arguments.get("name"),
+                    clear_first=bool(arguments.get("clear_first", True)),
+                    press_enter=bool(arguments.get("press_enter", False)),
+                    confirmed=bool(arguments.get("_confirmed", False)),
+                )
+            if tool_name == "set_toggle":
+                eid = arguments.get("element_id")
+                st = arguments.get("state")
+                return default_accessibility_provider.set_toggle(
+                    element_id=int(eid) if eid is not None else None,
+                    name=arguments.get("name"),
+                    state=None if st is None else bool(st),
+                )
+            eid = arguments.get("element_id")
+            return default_accessibility_provider.read_ui_text(
+                element_id=int(eid) if eid is not None else None,
+                name=arguments.get("name"),
+            )
 
         return {
             "success": False,

@@ -36,6 +36,8 @@ class ComputerObservation:
     open_windows: list[dict[str, Any]] = field(default_factory=list)
     running_processes_count: int | None = None
     active_window_title: str | None = None
+    ui_tree_hash: str | None = None
+    ui_elements_count: int = 0
 
     def __post_init__(self) -> None:
         if not self.active_window_title and self.active_window:
