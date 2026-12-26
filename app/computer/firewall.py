@@ -75,6 +75,28 @@ TOOL_ALIASES: dict[str, str] = {
     "navigate_back": "browser_back",
     "launch_browser": "open_browser",
     "open_a_browser": "open_browser",
+    "click": "mouse_click",
+    "double_click": "mouse_click",
+    "scroll": "mouse_scroll",
+    "type": "type_text",
+    "key": "press_key",
+    "shortcut": "hotkey",
+    "system_status": "get_system_status",
+    "system_info": "get_system_status",
+    "battery": "get_system_status",
+    "volume": "set_volume",
+    "mute": "toggle_mute",
+    "unmute": "toggle_mute",
+    "dark_mode": "set_dark_mode",
+    "read_clipboard": "clipboard_read",
+    "copy_to_clipboard": "clipboard_write",
+    "delete_file": "trash_path",
+    "remove_file": "trash_path",
+    "trash": "trash_path",
+    "mkdir": "create_folder",
+    "rename": "rename_path",
+    "move_file": "move_path",
+    "copy_file": "copy_path",
 }
 
 ARGUMENT_SYNONYMS: dict[str, list[str]] = {
@@ -256,7 +278,59 @@ class SemanticFirewall:
                             ),
                         )
 
-        # 5. External Side Effect & Confirmation Check
+        # 5. External Side Effect, Dangerous Hotkey & Protected Path Check
+        if canon_tool_name == "hotkey":
+            from app.desktop.input_controller import (
+                hotkey_requires_confirmation,
+                is_blocked_hotkey,
+            )
+
+            raw_keys = cleaned_args.get("keys")
+            keys_list = raw_keys if isinstance(raw_keys, list) else ([str(raw_keys)] if raw_keys else [])
+            if is_blocked_hotkey(keys_list):
+                return ToolValidationResult(
+                    valid=False,
+                    tool_name=canon_tool_name,
+                    arguments=cleaned_args,
+                    definition=definition,
+                    rejection_reason=(
+                        f"Hotkey '{'+'.join(str(k) for k in keys_list)}' is blocked for system safety."
+                    ),
+                )
+            if hotkey_requires_confirmation(keys_list) and not confirmed:
+                combo = "+".join(str(k) for k in keys_list)
+                return ToolValidationResult(
+                    valid=True,
+                    tool_name=canon_tool_name,
+                    arguments=cleaned_args,
+                    definition=definition,
+                    requires_confirmation=True,
+                    confirmation_prompt=f"Press system shortcut '{combo}'? This may close a window or lock your screen.",
+                )
+
+        if canon_tool_name in {
+            "create_folder",
+            "create_text_file",
+            "rename_path",
+            "move_path",
+            "copy_path",
+            "trash_path",
+        }:
+            from app.desktop.os_backend import is_protected_path
+
+            for p_key in ("path", "destination_dir"):
+                p_val = cleaned_args.get(p_key)
+                if p_val:
+                    blocked, reason = is_protected_path(str(p_val))
+                    if blocked:
+                        return ToolValidationResult(
+                            valid=False,
+                            tool_name=canon_tool_name,
+                            arguments=cleaned_args,
+                            definition=definition,
+                            rejection_reason=reason or f"Protected path blocked: {p_val}",
+                        )
+
         if definition.requires_confirmation and not confirmed:
             prompt = self._build_confirmation_prompt(canon_tool_name, cleaned_args)
             return ToolValidationResult(
@@ -282,6 +356,11 @@ class SemanticFirewall:
             msg = args.get("message", "")
             platform = args.get("platform", "WhatsApp")
             return f"Ready to send '{msg}' to {recipient} via {platform}. Should I send it?"
+        if tool_name == "lock_screen":
+            return "Lock your computer screen now?"
+        if tool_name == "power_action":
+            act = args.get("action", "power action")
+            return f"Are you sure you want to {act} your computer?"
         return f"Executing {tool_name} has external side-effects. Do you want to proceed?"
 
 

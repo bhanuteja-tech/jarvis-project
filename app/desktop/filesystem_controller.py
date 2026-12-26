@@ -471,6 +471,181 @@ class FileSystemController:
             "modified_time": stat.st_mtime,
         }
 
+    def _validate_safe_path(self, raw_path: str) -> tuple[Path | None, str | None]:
+        """Resolve a user path and block traversal or protected OS/secret locations."""
+        from app.desktop.os_backend import is_protected_path
+
+        cleaned = str(raw_path or "").strip()
+        if not cleaned:
+            return None, "Path is empty."
+        if ".." in cleaned.replace("\\", "/").split("/"):
+            return None, "Path traversal ('..') is not allowed."
+        candidate = Path(cleaned).expanduser()
+        if not candidate.is_absolute():
+            base = Path(self.state.current_directory) if self.state.current_directory else get_actual_desktop_path()
+            candidate = base / candidate
+        blocked, reason = is_protected_path(candidate)
+        if blocked:
+            return None, reason or "Protected path blocked."
+        return candidate.resolve(), None
+
+    def create_folder(self, folder_path: str) -> dict[str, Any]:
+        """Create a new folder safely (never inside protected system paths)."""
+        target, err = self._validate_safe_path(folder_path)
+        if err or target is None:
+            return {"success": False, "action": "create_folder", "error": "protected_path", "message": err or "Invalid folder path."}
+        if target.exists():
+            return {"success": False, "action": "create_folder", "error": "already_exists", "message": f"'{target.name}' already exists."}
+        try:
+            target.mkdir(parents=True, exist_ok=False)
+            return {
+                "success": True,
+                "action": "create_folder",
+                "path": str(target),
+                "undo_hint": {"tool": "trash_path", "arguments": {"path": str(target)}},
+                "message": f"Created folder '{target.name}'.",
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"success": False, "action": "create_folder", "error": str(exc), "message": f"Could not create folder: {exc}"}
+
+    def create_text_file(
+        self, file_path: str, content: str = "", *, overwrite: bool = False
+    ) -> dict[str, Any]:
+        """Create a UTF-8 text file safely (refuses silent overwrite)."""
+        target, err = self._validate_safe_path(file_path)
+        if err or target is None:
+            return {"success": False, "action": "create_text_file", "error": "protected_path", "message": err or "Invalid file path."}
+        if target.exists() and not overwrite:
+            return {"success": False, "action": "create_text_file", "error": "already_exists", "message": f"'{target.name}' already exists (refusing to overwrite)."}
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(str(content), encoding="utf-8")
+            return {
+                "success": True,
+                "action": "create_text_file",
+                "path": str(target),
+                "bytes": len(str(content).encode("utf-8")),
+                "undo_hint": {"tool": "trash_path", "arguments": {"path": str(target)}},
+                "message": f"Created file '{target.name}'.",
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"success": False, "action": "create_text_file", "error": str(exc), "message": f"Could not create file: {exc}"}
+
+    def rename_path(self, source_path: str, new_name: str) -> dict[str, Any]:
+        """Rename a file or folder within its parent directory."""
+        target, err = self._validate_safe_path(source_path)
+        if err or target is None:
+            return {"success": False, "action": "rename_path", "error": "protected_path", "message": err or "Invalid path."}
+        clean_name = str(new_name or "").strip()
+        if not clean_name or "/" in clean_name or "\\" in clean_name or clean_name in {".", ".."}:
+            return {"success": False, "action": "rename_path", "error": "invalid_name", "message": "New name must be a single valid filename without path separators."}
+        if not target.exists():
+            return {"success": False, "action": "rename_path", "error": "not_found", "message": f"'{target}' does not exist."}
+        dest = target.parent / clean_name
+        dest_safe, dest_err = self._validate_safe_path(str(dest))
+        if dest_err or dest_safe is None:
+            return {"success": False, "action": "rename_path", "error": "protected_path", "message": dest_err or "Invalid destination."}
+        if dest_safe.exists():
+            return {"success": False, "action": "rename_path", "error": "already_exists", "message": f"'{clean_name}' already exists."}
+        try:
+            old_name = target.name
+            target.rename(dest_safe)
+            return {
+                "success": True,
+                "action": "rename_path",
+                "old_path": str(target),
+                "new_path": str(dest_safe),
+                "undo_hint": {"tool": "rename_path", "arguments": {"path": str(dest_safe), "new_name": old_name}},
+                "message": f"Renamed '{old_name}' to '{clean_name}'.",
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"success": False, "action": "rename_path", "error": str(exc), "message": f"Could not rename '{target.name}': {exc}"}
+
+    def move_path(self, source_path: str, destination_dir: str) -> dict[str, Any]:
+        """Move a file or folder into ``destination_dir`` without overwriting."""
+        import shutil
+
+        src, src_err = self._validate_safe_path(source_path)
+        dst_dir, dst_err = self._validate_safe_path(destination_dir)
+        if src_err or src is None:
+            return {"success": False, "action": "move_path", "error": "protected_path", "message": src_err or "Invalid source path."}
+        if dst_err or dst_dir is None:
+            return {"success": False, "action": "move_path", "error": "protected_path", "message": dst_err or "Invalid destination path."}
+        if not src.exists():
+            return {"success": False, "action": "move_path", "error": "not_found", "message": f"'{src}' does not exist."}
+        if not dst_dir.is_dir():
+            return {"success": False, "action": "move_path", "error": "not_found", "message": f"Destination folder '{dst_dir}' does not exist."}
+        final_dest = dst_dir / src.name
+        if final_dest.exists():
+            return {"success": False, "action": "move_path", "error": "already_exists", "message": f"'{src.name}' already exists in '{dst_dir.name}'."}
+        try:
+            old_parent = str(src.parent)
+            shutil.move(str(src), str(final_dest))
+            return {
+                "success": True,
+                "action": "move_path",
+                "old_path": str(src),
+                "new_path": str(final_dest),
+                "undo_hint": {"tool": "move_path", "arguments": {"path": str(final_dest), "destination_dir": old_parent}},
+                "message": f"Moved '{src.name}' to '{dst_dir.name}'.",
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"success": False, "action": "move_path", "error": str(exc), "message": f"Could not move '{src.name}': {exc}"}
+
+    def copy_path(self, source_path: str, destination_dir: str) -> dict[str, Any]:
+        """Copy a file or folder into ``destination_dir`` without overwriting."""
+        import shutil
+
+        src, src_err = self._validate_safe_path(source_path)
+        dst_dir, dst_err = self._validate_safe_path(destination_dir)
+        if src_err or src is None:
+            return {"success": False, "action": "copy_path", "error": "protected_path", "message": src_err or "Invalid source path."}
+        if dst_err or dst_dir is None:
+            return {"success": False, "action": "copy_path", "error": "protected_path", "message": dst_err or "Invalid destination path."}
+        if not src.exists():
+            return {"success": False, "action": "copy_path", "error": "not_found", "message": f"'{src}' does not exist."}
+        if not dst_dir.is_dir():
+            return {"success": False, "action": "copy_path", "error": "not_found", "message": f"Destination folder '{dst_dir}' does not exist."}
+        final_dest = dst_dir / src.name
+        if final_dest.exists():
+            return {"success": False, "action": "copy_path", "error": "already_exists", "message": f"'{src.name}' already exists in '{dst_dir.name}'."}
+        try:
+            if src.is_dir():
+                shutil.copytree(str(src), str(final_dest))
+            else:
+                shutil.copy2(str(src), str(final_dest))
+            return {
+                "success": True,
+                "action": "copy_path",
+                "source_path": str(src),
+                "new_path": str(final_dest),
+                "undo_hint": {"tool": "trash_path", "arguments": {"path": str(final_dest)}},
+                "message": f"Copied '{src.name}' to '{dst_dir.name}'.",
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"success": False, "action": "copy_path", "error": str(exc), "message": f"Could not copy '{src.name}': {exc}"}
+
+    def trash_path(self, raw_path: str) -> dict[str, Any]:
+        """Move a file or folder safely to the OS Recycle Bin / Trash (never permanent delete)."""
+        target, err = self._validate_safe_path(raw_path)
+        if err or target is None:
+            return {"success": False, "action": "trash_path", "error": "protected_path", "message": err or "Invalid path."}
+        if not target.exists():
+            return {"success": False, "action": "trash_path", "error": "not_found", "message": f"'{target}' does not exist."}
+        try:
+            from send2trash import send2trash  # type: ignore[import-untyped]
+
+            send2trash(str(target))
+            return {
+                "success": True,
+                "action": "trash_path",
+                "path": str(target),
+                "recoverable": True,
+                "message": f"Moved '{target.name}' to the Recycle Bin.",
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"success": False, "action": "trash_path", "error": str(exc), "message": f"Could not move '{target.name}' to Recycle Bin: {exc}"}
+
 
 default_filesystem_controller = FileSystemController()
 

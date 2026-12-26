@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -47,10 +48,13 @@ class RedisSessionStore:
         ttl_seconds: int = 86400,
         settings: Settings | None = None,
         in_memory_store: InMemorySessionStore | None = None,
+        failure_cooldown_seconds: float = 30.0,
     ) -> None:
         self._settings = settings or get_settings()
         self._ttl = ttl_seconds or self._settings.redis_session_ttl_seconds
         self._in_memory = in_memory_store if in_memory_store is not None else InMemorySessionStore()
+        self._cooldown_seconds = max(0.0, failure_cooldown_seconds)
+        self._unavailable_until: float = 0.0
 
         if redis_client is not None:
             self._client: redis.Redis | None = redis_client
@@ -72,6 +76,26 @@ class RedisSessionStore:
     def _key(self, session_id: str) -> str:
         return f"jarvis:session:{session_id}"
 
+    def _redis_ready(self) -> bool:
+        if self._client is None:
+            return False
+        return time.monotonic() >= self._unavailable_until
+
+    def _mark_redis_unavailable(self, op: str, session_id: str, exc: Exception) -> None:
+        was_available = time.monotonic() >= self._unavailable_until
+        self._unavailable_until = time.monotonic() + self._cooldown_seconds
+        if was_available:
+            logger.warning(
+                "Redis %s failed for session %s: %s. Falling back to memory for %.0fs.",
+                op,
+                session_id,
+                exc,
+                self._cooldown_seconds,
+            )
+
+    def _mark_redis_healthy(self) -> None:
+        self._unavailable_until = 0.0
+
     def get(self, session_id: str) -> Session | None:
         """Fetch live in-memory session first, else reconstruct from Redis."""
         if not session_id:
@@ -84,20 +108,17 @@ class RedisSessionStore:
             return live
 
         # 2. Fall back to Redis on cache miss (e.g., reconnect / new worker).
-        if self._client is not None:
+        if self._redis_ready() and self._client is not None:
             try:
                 raw = self._client.get(self._key(session_id))
+                self._mark_redis_healthy()
                 if raw:
                     data = json.loads(raw)
                     reconstructed = self._reconstruct_session(data)
                     self._in_memory.put(reconstructed)
                     return reconstructed
             except Exception as exc:
-                logger.warning(
-                    "Redis get failed for session %s: %s. Falling back to memory.",
-                    session_id,
-                    exc,
-                )
+                self._mark_redis_unavailable("get", session_id, exc)
 
         return None
 
@@ -106,7 +127,7 @@ class RedisSessionStore:
         # Always maintain active bounded in-memory cache
         self._in_memory.put(session)
 
-        if self._client is None:
+        if not self._redis_ready() or self._client is None:
             return False
 
         try:
@@ -123,9 +144,10 @@ class RedisSessionStore:
 
             serialized = json.dumps(payload)
             self._client.set(self._key(session.session_id), serialized, ex=self._ttl)
+            self._mark_redis_healthy()
             return True
         except Exception as exc:
-            logger.warning("Redis save failed for session %s: %s", session.session_id, exc)
+            self._mark_redis_unavailable("save", session.session_id, exc)
             return False
 
     def get_or_create(
@@ -172,12 +194,13 @@ class RedisSessionStore:
     def delete(self, session_id: str) -> bool:
         """Delete session from Redis and memory."""
         self._in_memory.pop(session_id)
-        if self._client is not None:
+        if self._redis_ready() and self._client is not None:
             try:
                 self._client.delete(self._key(session_id))
+                self._mark_redis_healthy()
                 return True
             except Exception as exc:
-                logger.warning("Redis delete failed for session %s: %s", session_id, exc)
+                self._mark_redis_unavailable("delete", session_id, exc)
         return False
 
     def _reconstruct_session(self, data: dict[str, Any]) -> Session:

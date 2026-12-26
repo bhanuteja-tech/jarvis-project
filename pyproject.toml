@@ -41,6 +41,17 @@ dev = [
 browser = [
     "playwright>=1.45",
 ]
+# Optional Skydive-grade local desktop control dependencies (Phases A-D).
+desktop = [
+    "mss>=9.0",
+    "pillow>=10.0",
+    "pyperclip>=1.9",
+    "send2trash>=1.8",
+    "pynput>=1.7",
+    "uiautomation>=2.0.20; sys_platform == 'win32'",
+    "pycaw>=20240210; sys_platform == 'win32'",
+    "comtypes>=1.4; sys_platform == 'win32'",
+]
 
 [tool.setuptools.packages.find]
 include = ["app*"]

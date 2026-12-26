@@ -1125,6 +1125,160 @@ class LLMComputerAgent:
                 "arguments": {"path": "Music"},
             }
 
+        # Phase A fast deterministic system & OS commands (<1ms, zero LLM calls)
+        if g in {
+            "system status",
+            "system info",
+            "pc status",
+            "computer status",
+            "battery",
+            "battery status",
+            "how much battery",
+            "check battery",
+            "check cpu",
+            "check ram",
+            "check memory",
+            "disk space",
+        }:
+            return {
+                "decision": "tool_call",
+                "thought": "Reading live system status (CPU, RAM, disk, battery).",
+                "tool": "get_system_status",
+                "arguments": {},
+            }
+
+        if g in {"list windows", "open windows", "show open windows", "what windows are open"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Listing visible desktop windows.",
+                "tool": "list_windows",
+                "arguments": {},
+            }
+
+        if g in {"get volume", "what is the volume", "check volume", "current volume"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Reading current speaker volume.",
+                "tool": "get_volume",
+                "arguments": {},
+            }
+
+        m_vol = re.search(r"\b(?:set\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*%?\b", g)
+        if m_vol:
+            lvl = max(0, min(100, int(m_vol.group(1))))
+            return {
+                "decision": "tool_call",
+                "thought": f"Setting volume to {lvl}%.",
+                "tool": "set_volume",
+                "arguments": {"level": lvl},
+            }
+
+        if g in {"mute", "mute audio", "mute sound", "mute volume", "silence"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Muting system audio.",
+                "tool": "toggle_mute",
+                "arguments": {"muted": True},
+            }
+
+        if g in {"unmute", "unmute audio", "unmute sound", "unmute volume"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Unmuting system audio.",
+                "tool": "toggle_mute",
+                "arguments": {"muted": False},
+            }
+
+        if any(p in g for p in ("turn on dark mode", "enable dark mode", "switch to dark mode", "dark mode on")):
+            return {
+                "decision": "tool_call",
+                "thought": "Enabling Windows dark mode.",
+                "tool": "set_dark_mode",
+                "arguments": {"enabled": True},
+            }
+
+        if any(p in g for p in ("turn off dark mode", "disable dark mode", "switch to light mode", "enable light mode", "dark mode off")):
+            return {
+                "decision": "tool_call",
+                "thought": "Switching to Windows light mode.",
+                "tool": "set_dark_mode",
+                "arguments": {"enabled": False},
+            }
+
+        if g in {"read clipboard", "what is on my clipboard", "whats on my clipboard", "show clipboard", "check clipboard"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Reading system clipboard.",
+                "tool": "clipboard_read",
+                "arguments": {},
+            }
+
+        m_copy = re.match(r"copy\s+(.+?)\s+to\s+(?:my\s+|the\s+)?clipboard$", clean_goal, re.IGNORECASE)
+        if m_copy:
+            clip_text = m_copy.group(1).strip().strip("'\"")
+            if clip_text:
+                return {
+                    "decision": "tool_call",
+                    "thought": f"Copying {len(clip_text)} characters to clipboard.",
+                    "tool": "clipboard_write",
+                    "arguments": {"text": clip_text},
+                }
+
+        m_snap = re.match(
+            r"snap\s+(.+?)\s+(?:to\s+(?:the\s+)?)?(left|right|top|bottom|center)$",
+            g,
+        )
+        if m_snap:
+            win_q, pos = m_snap.group(1).strip(), m_snap.group(2).strip()
+            return {
+                "decision": "tool_call",
+                "thought": f"Snapping '{win_q}' to {pos}.",
+                "tool": "snap_window",
+                "arguments": {"window": win_q, "position": pos},
+            }
+
+        m_mm = re.match(r"(maximize|minimize|restore)\s+(?:the\s+)?(.+?)(?:\s+window)?$", g)
+        if m_mm:
+            pos, win_q = m_mm.group(1).strip(), m_mm.group(2).strip()
+            return {
+                "decision": "tool_call",
+                "thought": f"{pos.title()} '{win_q}'.",
+                "tool": "snap_window",
+                "arguments": {"window": win_q, "position": pos},
+            }
+
+        if g in {"lock screen", "lock my computer", "lock computer", "lock pc"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Locking workstation (requires confirmation).",
+                "tool": "lock_screen",
+                "arguments": {},
+            }
+
+        if g in {"sleep computer", "put computer to sleep", "sleep pc"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Putting computer to sleep (requires confirmation).",
+                "tool": "power_action",
+                "arguments": {"action": "sleep"},
+            }
+
+        if g in {"restart computer", "reboot computer", "restart pc"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Restarting computer (requires confirmation).",
+                "tool": "power_action",
+                "arguments": {"action": "restart"},
+            }
+
+        if g in {"shutdown computer", "shut down computer", "shutdown pc", "shut down pc"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Shutting down computer (requires confirmation).",
+                "tool": "power_action",
+                "arguments": {"action": "shutdown"},
+            }
+
         if "how many" in g or re.search(r"\bcount\b", g):
             item_type = "file" if "file" in g else "folder"
             target_dir = self.state.current_directory or "Desktop"
@@ -1887,6 +2041,47 @@ class LLMComputerAgent:
                 "response": f"Opened {target}."
                 if target.startswith("http")
                 else f"Clicked on {target}.",
+            }
+        if last_act.tool in {
+            "get_system_status",
+            "get_volume",
+            "set_volume",
+            "toggle_mute",
+            "set_dark_mode",
+            "clipboard_read",
+            "clipboard_write",
+            "list_windows",
+            "move_resize_window",
+            "snap_window",
+            "create_folder",
+            "create_text_file",
+            "rename_path",
+            "move_path",
+            "copy_path",
+            "trash_path",
+            "mouse_move",
+            "mouse_click",
+            "mouse_drag",
+            "mouse_scroll",
+            "type_text",
+            "press_key",
+            "hotkey",
+            "lock_screen",
+            "power_action",
+        }:
+            msg = str(last_act.result.get("message") or f"{last_act.tool} completed.")
+            if last_act.tool == "list_windows":
+                wins = last_act.result.get("windows") or []
+                if wins:
+                    titles = ", ".join(w.get("title", "") for w in wins[:10] if w.get("title"))
+                    more = f" (+{len(wins) - 10} more)" if len(wins) > 10 else ""
+                    msg = f"Open windows ({len(wins)}): {titles}{more}."
+                else:
+                    msg = "No visible desktop windows found."
+            return {
+                "decision": "complete",
+                "thought": f"{last_act.tool} completed and verified.",
+                "response": msg,
             }
         app_tools = ("open_application", "focus_application", "open_browser", "launch_browser")
         if last_act.tool in app_tools:
@@ -2689,6 +2884,148 @@ class LLMComputerAgent:
             elif target.startswith("http") and hasattr(self.harness, "browser_navigate"):
                 return self.harness.browser_navigate(target)
             return {"success": True, "action": "browser_click", "target": target}
+
+        # Phase A: OS input, window, system, clipboard, and reversible filesystem tools.
+        if tool_name in {"mouse_move", "mouse_click", "mouse_drag", "mouse_scroll", "type_text", "press_key", "hotkey"}:
+            from app.desktop.input_controller import default_input_controller
+
+            if tool_name == "mouse_move":
+                return default_input_controller.mouse_move(
+                    arguments["x"],
+                    arguments["y"],
+                    normalized=bool(arguments.get("normalized", False)),
+                    monitor_index=int(arguments.get("monitor_index", 0)),
+                )
+            if tool_name == "mouse_click":
+                return default_input_controller.mouse_click(
+                    arguments.get("x"),
+                    arguments.get("y"),
+                    button=str(arguments.get("button", "left")),
+                    clicks=int(arguments.get("clicks", 1)),
+                    normalized=bool(arguments.get("normalized", False)),
+                    monitor_index=int(arguments.get("monitor_index", 0)),
+                )
+            if tool_name == "mouse_drag":
+                return default_input_controller.mouse_drag(
+                    arguments["x1"],
+                    arguments["y1"],
+                    arguments["x2"],
+                    arguments["y2"],
+                    button=str(arguments.get("button", "left")),
+                    normalized=bool(arguments.get("normalized", False)),
+                    monitor_index=int(arguments.get("monitor_index", 0)),
+                )
+            if tool_name == "mouse_scroll":
+                return default_input_controller.mouse_scroll(
+                    int(arguments.get("amount", -3)),
+                    x=arguments.get("x"),
+                    y=arguments.get("y"),
+                    horizontal=bool(arguments.get("horizontal", False)),
+                    normalized=bool(arguments.get("normalized", False)),
+                )
+            if tool_name == "type_text":
+                return default_input_controller.type_text(str(arguments.get("text", "")))
+            if tool_name == "press_key":
+                return default_input_controller.press_key(str(arguments.get("key", "")))
+            if tool_name == "hotkey":
+                raw_keys = arguments.get("keys")
+                keys_list = raw_keys if isinstance(raw_keys, list) else [str(raw_keys)]
+                return default_input_controller.hotkey([str(k) for k in keys_list])
+
+        if tool_name in {"list_windows", "move_resize_window", "snap_window"}:
+            from app.desktop.window_controller import default_window_controller
+
+            if tool_name == "list_windows":
+                wins = default_window_controller.list_windows()
+                return {
+                    "success": True,
+                    "action": "list_windows",
+                    "windows": wins,
+                    "count": len(wins),
+                    "message": f"Found {len(wins)} open window{'s' if len(wins) != 1 else ''}.",
+                }
+            if tool_name == "move_resize_window":
+                return default_window_controller.move_resize_window(
+                    arguments.get("window"),
+                    int(arguments["x"]),
+                    int(arguments["y"]),
+                    int(arguments["width"]),
+                    int(arguments["height"]),
+                )
+            return default_window_controller.snap_window(
+                arguments.get("window"),
+                str(arguments.get("position", "")),
+                monitor_index=int(arguments.get("monitor_index", 0)),
+            )
+
+        if tool_name in {
+            "get_system_status",
+            "get_volume",
+            "set_volume",
+            "toggle_mute",
+            "set_dark_mode",
+            "clipboard_read",
+            "clipboard_write",
+            "lock_screen",
+            "power_action",
+        }:
+            from app.desktop.system_controller import default_system_controller
+
+            if tool_name == "get_system_status":
+                return default_system_controller.get_system_status()
+            if tool_name == "get_volume":
+                return default_system_controller.get_volume()
+            if tool_name == "set_volume":
+                return default_system_controller.set_volume(int(arguments["level"]))
+            if tool_name == "toggle_mute":
+                muted_arg = arguments.get("muted")
+                return default_system_controller.toggle_mute(
+                    None if muted_arg is None else bool(muted_arg)
+                )
+            if tool_name == "set_dark_mode":
+                return default_system_controller.set_dark_mode(bool(arguments["enabled"]))
+            if tool_name == "clipboard_read":
+                return default_system_controller.clipboard_read()
+            if tool_name == "clipboard_write":
+                return default_system_controller.clipboard_write(str(arguments.get("text", "")))
+            if tool_name == "lock_screen":
+                return default_system_controller.lock_screen()
+            return default_system_controller.power_action(str(arguments.get("action", "")))
+
+        if tool_name in {
+            "create_folder",
+            "create_text_file",
+            "rename_path",
+            "move_path",
+            "copy_path",
+            "trash_path",
+        }:
+            from app.desktop.filesystem_controller import default_filesystem_controller
+
+            if tool_name == "create_folder":
+                return default_filesystem_controller.create_folder(str(arguments.get("path", "")))
+            if tool_name == "create_text_file":
+                return default_filesystem_controller.create_text_file(
+                    str(arguments.get("path", "")),
+                    str(arguments.get("content", "")),
+                    overwrite=bool(arguments.get("overwrite", False)),
+                )
+            if tool_name == "rename_path":
+                return default_filesystem_controller.rename_path(
+                    str(arguments.get("path", "")),
+                    str(arguments.get("new_name", "")),
+                )
+            if tool_name == "move_path":
+                return default_filesystem_controller.move_path(
+                    str(arguments.get("path", "")),
+                    str(arguments.get("destination_dir", "")),
+                )
+            if tool_name == "copy_path":
+                return default_filesystem_controller.copy_path(
+                    str(arguments.get("path", "")),
+                    str(arguments.get("destination_dir", "")),
+                )
+            return default_filesystem_controller.trash_path(str(arguments.get("path", "")))
 
         return {
             "success": False,
