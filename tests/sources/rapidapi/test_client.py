@@ -41,27 +41,29 @@ async def test_client_successful_search():
 
 
 @pytest.mark.asyncio
-async def test_client_rate_limit_429():
+async def test_client_rate_limit_429(fake_sleeper):
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, headers={"Retry-After": "5"})
 
     transport = httpx.MockTransport(handler)
     settings = Settings(rapidapi_api_key="test-key")
 
-    async with RapidApiClient(settings, transport=transport) as client:
+    async with RapidApiClient(settings, transport=transport, sleep=fake_sleeper.sleep) as client:
         with pytest.raises(SourceRateLimitError) as exc:
             await client.search({"query": "ML Engineer"})
         assert exc.value.retry_after_seconds == 5.0
+        assert fake_sleeper.delays
 
 
 @pytest.mark.asyncio
-async def test_client_timeout():
+async def test_client_timeout(fake_sleeper):
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.TimeoutException("timeout")
 
     transport = httpx.MockTransport(handler)
     settings = Settings(rapidapi_api_key="test-key")
 
-    async with RapidApiClient(settings, transport=transport) as client:
+    async with RapidApiClient(settings, transport=transport, sleep=fake_sleeper.sleep) as client:
         with pytest.raises(SourceTimeoutError):
             await client.search({"query": "ML Engineer"})
+        assert fake_sleeper.delays

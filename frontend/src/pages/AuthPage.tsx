@@ -13,16 +13,52 @@ export function AuthPage() {
   const [isSignUp, setIsSignUp] = useState(false)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [fullName, setFullName] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
   const navigate = useNavigate()
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    // Direct entry into /app
-    navigate('/app')
+    setError(null)
+    setLoading(true)
+    try {
+      const endpoint = isSignUp ? '/api/auth/register' : '/api/auth/login'
+      const body = isSignUp
+        ? { email: email.trim(), password, full_name: fullName.trim() || null }
+        : { email: email.trim(), password }
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(body),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const msg =
+          typeof data?.detail === 'string'
+            ? data.detail
+            : `Authentication failed (HTTP ${res.status})`
+        setError(msg)
+        return
+      }
+      if (data?.access_token) {
+        sessionStorage.setItem('jarvis_access_token', data.access_token)
+      }
+      if (data?.refresh_token) {
+        sessionStorage.setItem('jarvis_refresh_token', data.refresh_token)
+      }
+      navigate('/app')
+    } catch {
+      setError('Could not reach the authentication server. Please try again.')
+    } finally {
+      setLoading(false)
+    }
   }
 
   const handleGuestEntry = () => {
-    // Immediate instant access
+    sessionStorage.removeItem('jarvis_access_token')
+    sessionStorage.removeItem('jarvis_refresh_token')
     navigate('/app')
   }
 
@@ -72,6 +108,28 @@ export function AuthPage() {
 
           {/* Form */}
           <form onSubmit={handleSubmit} className="space-y-4">
+            {error && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300"
+              >
+                {error}
+              </div>
+            )}
+
+            {isSignUp && (
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-jarvis-light block">Full Name</label>
+                <input
+                  type="text"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Alex Smith"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-jarvis-surface/60 border border-jarvis-border/50 text-white placeholder-jarvis-muted/50 text-xs focus:outline-none focus:border-blue-500 transition-colors"
+                />
+              </div>
+            )}
+
             <div className="space-y-1">
               <label className="text-xs font-medium text-jarvis-light block">Email Address</label>
               <div className="relative">
@@ -111,9 +169,10 @@ export function AuthPage() {
 
             <button
               type="submit"
-              className="w-full py-2.5 rounded-xl bg-jarvis-surface hover:bg-jarvis-surface/80 text-white font-medium text-xs border border-jarvis-border/60 transition-all flex items-center justify-center gap-2"
+              disabled={loading}
+              className="w-full py-2.5 rounded-xl bg-jarvis-surface hover:bg-jarvis-surface/80 disabled:opacity-60 text-white font-medium text-xs border border-jarvis-border/60 transition-all flex items-center justify-center gap-2"
             >
-              <span>{isSignUp ? 'Create Account' : 'Sign In'}</span>
+              <span>{loading ? 'Please wait...' : isSignUp ? 'Create Account' : 'Sign In'}</span>
               <ArrowRight size={13} />
             </button>
           </form>

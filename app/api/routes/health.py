@@ -10,7 +10,9 @@ from __future__ import annotations
 import logging
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+
+from app.observability.metrics import metrics_registry
 
 logger = logging.getLogger(__name__)
 
@@ -48,4 +50,16 @@ def readiness(
     return Response(
         content='{"status":"ready","database":"ok"}',
         media_type="application/json",
+    )
+
+
+@router.get("/metrics")
+def prometheus_metrics(request: Request) -> Response:
+    """Prometheus text exposition metrics (PII-free, normalized route labels)."""
+    settings = getattr(request.app.state, "settings", None)
+    if settings is not None and not getattr(settings, "metrics_enabled", True):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    return Response(
+        content=metrics_registry.render_prometheus(),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
     )

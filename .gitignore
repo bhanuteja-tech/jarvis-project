@@ -26,6 +26,8 @@ htmlcov/
 # --- Local runtime artifacts ---
 *.log
 *.sqlite3
+*.sqlite
+*.db
 
 # --- Operator-local configuration (never commit real registries) ---
 greenhouse_boards.json

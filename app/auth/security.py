@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -66,6 +67,7 @@ def create_access_token(
         "sub": str(user_id),
         "email": email,
         "type": "access",
+        "jti": uuid.uuid4().hex,
         "exp": int(expire.timestamp()),
         "iat": int(datetime.now(UTC).timestamp()),
     }
@@ -92,6 +94,7 @@ def create_refresh_token(
         "sub": str(user_id),
         "email": email,
         "type": "refresh",
+        "jti": uuid.uuid4().hex,
         "exp": int(expire.timestamp()),
         "iat": int(datetime.now(UTC).timestamp()),
     }
@@ -120,7 +123,9 @@ def decode_token(
     except jwt.PyJWTError as exc:
         raise InvalidTokenError(f"Could not validate credentials: {exc}") from exc
 
-    token_type = raw_payload.get("type", "access")
+    token_type = raw_payload.get("type")
+    if not token_type:
+        raise InvalidTokenError("Missing required token 'type' claim")
     if token_type != expected_type:
         raise InvalidTokenError(
             f"Invalid token type: expected '{expected_type}', got '{token_type}'"
@@ -131,4 +136,5 @@ def decode_token(
         email=raw_payload.get("email"),
         type=token_type,
         exp=raw_payload.get("exp"),
+        jti=raw_payload.get("jti"),
     )

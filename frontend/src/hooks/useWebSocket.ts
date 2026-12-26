@@ -41,12 +41,16 @@ export function useWebSocket(wsPath?: string) {
   const wsRef = useRef<WebSocket | null>(null)
   const sessionIdRef = useRef(crypto.randomUUID?.() || `session-${Date.now()}-${Math.random()}`)
   const streamingRef = useRef<string | null>(null)
+  const reconnectTimerRef = useRef<number | null>(null)
+  const reconnectAttemptRef = useRef(0)
+  const isUnmountedRef = useRef(false)
   // Capture the wsPath in a ref so reconnects use the same endpoint.
   const wsPathRef = useRef(wsPath || '/ws/jarvis')
 
 
 
   const connect = useCallback(() => {
+    if (isUnmountedRef.current) return
     const sessionId = sessionIdRef.current
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const host = window.location.host
@@ -56,20 +60,28 @@ export function useWebSocket(wsPath?: string) {
     const isLegacy = endpoint === '/ws/jarvis'
     const mode = useStore.getState().appMode
     const modeParam = isLegacy ? `&mode=${mode}` : ''
-    const ws = new WebSocket(`${protocol}//${host}${endpoint}?session_id=${sessionId}${modeParam}`)
+    const token = sessionStorage.getItem('jarvis_access_token')
+    const tokenParam = token ? `&token=${encodeURIComponent(token)}` : ''
+    const ws = new WebSocket(`${protocol}//${host}${endpoint}?session_id=${sessionId}${modeParam}${tokenParam}`)
     wsRef.current = ws
 
     ws.onopen = () => {
+      reconnectAttemptRef.current = 0
       setConnectionStatus('connected')
       useStore.getState().setAiCoreState('idle')
       useStore.getState().setAiCoreLabel('Online')
     }
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       setConnectionStatus('disconnected')
       useStore.getState().setAiCoreState('idle')
       useStore.getState().setAiCoreLabel('Offline')
-      setTimeout(connect, 3000)
+      // Do not reconnect after explicit unmount or auth policy rejection (1008).
+      if (isUnmountedRef.current || event.code === 1008) return
+      const attempt = reconnectAttemptRef.current++
+      const baseDelay = Math.min(30000, 1000 * Math.pow(2, attempt))
+      const jitter = Math.floor(Math.random() * Math.min(1000, baseDelay * 0.3))
+      reconnectTimerRef.current = window.setTimeout(connect, baseDelay + jitter)
     }
 
     ws.onerror = () => {
@@ -654,8 +666,14 @@ export function useWebSocket(wsPath?: string) {
   }, [])
 
   useEffect(() => {
+    isUnmountedRef.current = false
     connect()
     return () => {
+      isUnmountedRef.current = true
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current)
+        reconnectTimerRef.current = null
+      }
       if (wsRef.current) {
         wsRef.current.close()
       }

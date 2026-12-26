@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["voice"])
 
 DEFAULT_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"  # Rachel (default ElevenLabs female voice)
+_VOICE_ID_RE = re.compile(r"^[A-Za-z0-9]{10,64}$")
 
 
 def _clean_text_for_tts(text: str) -> str:
@@ -58,6 +59,11 @@ async def text_to_speech(request: Request) -> Response:
         )
 
     voice_id = str(payload.get("voice_id") or DEFAULT_VOICE_ID).strip()
+    if not _VOICE_ID_RE.fullmatch(voice_id):
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "invalid_voice_id", "message": "Invalid voice_id format"},
+        )
     url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
 
     headers = {
@@ -79,17 +85,23 @@ async def text_to_speech(request: Request) -> Response:
             resp = await client.post(url, headers=headers, json=body)
             if resp.status_code != 200:
                 logger.warning(
-                    "ElevenLabs API error",
-                    extra={"status_code": resp.status_code, "body": resp.text[:200]},
+                    "ElevenLabs API error status_code=%s",
+                    resp.status_code,
                 )
                 raise HTTPException(
-                    status_code=resp.status_code,
-                    detail={"code": "elevenlabs_error", "message": resp.text[:200]},
+                    status_code=502 if resp.status_code >= 500 else resp.status_code,
+                    detail={
+                        "code": "elevenlabs_error",
+                        "message": "Voice synthesis provider returned an error",
+                    },
                 )
             return Response(content=resp.content, media_type="audio/mpeg")
     except httpx.HTTPError as exc:
         logger.exception("Failed to connect to ElevenLabs API")
         raise HTTPException(
             status_code=502,
-            detail={"code": "elevenlabs_connection_error", "message": str(exc)},
+            detail={
+                "code": "elevenlabs_connection_error",
+                "message": "Could not reach voice synthesis provider",
+            },
         ) from exc

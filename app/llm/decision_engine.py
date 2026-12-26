@@ -360,9 +360,11 @@ class LayaDecisionEngine(DecisionEngine):
 
     async def initialize(self) -> None:
         """Async initialization entrypoint for application startup."""
-        if self._status == "LAYA_READY":
+        if self._status in ("LAYA_READY", "LAYA_UNAVAILABLE"):
             return
         async with self._init_lock:
+            if self._status in ("LAYA_READY", "LAYA_UNAVAILABLE"):
+                return
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(None, self._ensure_initialized_sync)
 

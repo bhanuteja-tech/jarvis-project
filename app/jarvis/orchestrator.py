@@ -612,9 +612,7 @@ class JarvisOrchestrator:
     ) -> None:
         """Handle role application request: analyze resume against role, suggest
         standout changes, and invite to PDF Studio."""
-        from pathlib import Path
-
-        # 1. Fetch candidate resume text & skills
+        # 1. Fetch candidate resume text (never fall back to local files on disk).
         candidate_text = ""
         if session.candidate_input and isinstance(session.candidate_input.get("text"), str):
             candidate_text = session.candidate_input["text"]
@@ -622,48 +620,40 @@ class JarvisOrchestrator:
             cp = session.last_state["candidate_profile"]
             candidate_text = cp.get("raw_text") or ""
 
-        if not candidate_text:
-            default_path = Path("bhanu_teja_resume.txt")
-            if default_path.exists():
-                candidate_text = default_path.read_text(encoding="utf-8")
-
         clean_role = target_role.strip().title()
 
-        # 2. Formulate structured guidance
+        if not candidate_text:
+            await self._speak(
+                emitter,
+                run_id,
+                (
+                    f"To tailor your resume for **{clean_role}**, please upload your resume "
+                    "first (PDF, DOCX, TXT, or Markdown). Once uploaded, I'll compare your "
+                    "verified skills and experience against the role with zero fabrication."
+                ),
+            )
+            await emitter.emit(ev.EventType.COMPLETED, run_id=run_id)
+            return
+
+        # 2. Formulate structured guidance grounded strictly in the uploaded resume
         response_lines = [
             f"🎯 **Target Role Analysis: {clean_role}**\n",
             (
-                "I've evaluated your resume against current hiring benchmarks "
-                "and ATS requirements for this position:\n"
+                "I've noted your uploaded resume for this target role. Here is how to "
+                "prepare your application without inventing unverified claims:\n"
             ),
-            "### ✅ Strong Alignments in Your Resume:",
-            (
-                "• **Core AI/ML Stack**: Proven foundation in Python, SQL, "
-                "LangGraph-based agentic workflows, and FAISS vector retrieval."
-            ),
-            (
-                "• **End-to-End Applications**: Demonstrable production architectures "
-                "including the AI Data Analyst Agent and News Research Assistant."
-            ),
-            (
-                "• **Data Depth**: Experience conducting EDA across 270k+ records "
-                "and deploying on Streamlit Community Cloud.\n"
-            ),
-            "### 🚀 Key Recommendations to Make Your Resume Stand Out:",
+            "### 🚀 Key Recommendations to Strengthen Your Application:",
             (
                 f"1. **Summary Alignment**: Tailor your headline and summary specifically for "
-                f"**{clean_role}**, highlighting production deployment and low-latency "
-                "LLM/RAG systems."
+                f"**{clean_role}**, emphasizing only verified skills and projects."
             ),
             (
-                "2. **Add Core ATS Keywords**: Ensure **PyTorch**, **Docker**, "
-                "**MLflow**, and **Model Evaluation Metrics** are prominently "
-                "categorized under Technical Skills."
+                "2. **Role Keyword Alignment**: Surface relevant tools and frameworks you "
+                "actually have hands-on experience with under Technical Skills."
             ),
             (
-                "3. **STAR Bullet Quantification**: Highlight exact latency "
-                "reductions (e.g. 35%+), query throughput, and inference "
-                "efficiency across your projects.\n"
+                "3. **STAR Bullet Quantification**: Strengthen existing bullets with clear "
+                "action verbs and real, verifiable metrics where you have them.\n"
             ),
             (
                 "👉 **Next Step**: Click below to open **PDF Studio** where you can use the AI "

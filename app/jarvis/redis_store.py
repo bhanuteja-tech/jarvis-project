@@ -31,6 +31,7 @@ from app.jarvis.sessions import (
     Domain,
     InMemorySessionStore,
     Session,
+    SessionAccessDenied,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,10 +46,11 @@ class RedisSessionStore:
         *,
         ttl_seconds: int = 86400,
         settings: Settings | None = None,
+        in_memory_store: InMemorySessionStore | None = None,
     ) -> None:
         self._settings = settings or get_settings()
         self._ttl = ttl_seconds or self._settings.redis_session_ttl_seconds
-        self._in_memory = InMemorySessionStore()
+        self._in_memory = in_memory_store if in_memory_store is not None else InMemorySessionStore()
 
         if redis_client is not None:
             self._client: redis.Redis | None = redis_client
@@ -58,12 +60,12 @@ class RedisSessionStore:
                     self._settings.redis_url,
                     decode_responses=True,
                     socket_timeout=2.0,
+                    socket_connect_timeout=1.5,
                 )
             except Exception as exc:
                 logger.warning(
-                    "Could not initialize Redis client from URL %s: %s",
-                    self._settings.redis_url,
-                    exc,
+                    "Could not initialize Redis client (error=%s); using in-memory store",
+                    type(exc).__name__,
                 )
                 self._client = None
 
@@ -71,17 +73,25 @@ class RedisSessionStore:
         return f"jarvis:session:{session_id}"
 
     def get(self, session_id: str) -> Session | None:
-        """Fetch and reconstruct session from Redis or in-memory fallback."""
+        """Fetch live in-memory session first, else reconstruct from Redis."""
         if not session_id:
             return None
 
-        # 1. Try Redis
+        # 1. Return live in-memory session first so OS handles, agent_ws,
+        #    pending_actions, and transient workflow state are never clobbered.
+        live = self._in_memory.get(session_id)
+        if live is not None:
+            return live
+
+        # 2. Fall back to Redis on cache miss (e.g., reconnect / new worker).
         if self._client is not None:
             try:
                 raw = self._client.get(self._key(session_id))
                 if raw:
                     data = json.loads(raw)
-                    return self._reconstruct_session(data)
+                    reconstructed = self._reconstruct_session(data)
+                    self._in_memory.put(reconstructed)
+                    return reconstructed
             except Exception as exc:
                 logger.warning(
                     "Redis get failed for session %s: %s. Falling back to memory.",
@@ -89,13 +99,12 @@ class RedisSessionStore:
                     exc,
                 )
 
-        # 2. Fall back to memory
-        return self._in_memory._sessions.get(session_id)
+        return None
 
     def save(self, session: Session) -> bool:
         """Persist session's logical state to Redis."""
-        # Always maintain active in-memory cache
-        self._in_memory._sessions[session.session_id] = session
+        # Always maintain active bounded in-memory cache
+        self._in_memory.put(session)
 
         if self._client is None:
             return False
@@ -113,7 +122,7 @@ class RedisSessionStore:
                 payload["persisted_state"] = ctx.get_persisted_state()
 
             serialized = json.dumps(payload)
-            self._client.setex(self._key(session.session_id), self._ttl, serialized)
+            self._client.set(self._key(session.session_id), serialized, ex=self._ttl)
             return True
         except Exception as exc:
             logger.warning("Redis save failed for session %s: %s", session.session_id, exc)
@@ -133,6 +142,12 @@ class RedisSessionStore:
         # Check existing
         existing = self.get(key)
         if existing is not None:
+            if (
+                existing.user_id != "default"
+                and user_id != "default"
+                and existing.user_id != user_id
+            ):
+                raise SessionAccessDenied(f"Session '{key}' belongs to another user.")
             if lock:
                 existing.lock_domain()
             return existing
@@ -156,7 +171,7 @@ class RedisSessionStore:
 
     def delete(self, session_id: str) -> bool:
         """Delete session from Redis and memory."""
-        self._in_memory._sessions.pop(session_id, None)
+        self._in_memory.pop(session_id)
         if self._client is not None:
             try:
                 self._client.delete(self._key(session_id))

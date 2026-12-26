@@ -19,10 +19,14 @@ class MockRedis:
     def get(self, key: str) -> str | None:
         return self.store.get(key)
 
-    def setex(self, key: str, time: int, value: str) -> bool:
+    def set(self, key: str, value: str, ex: int | None = None) -> bool:
         self.store[key] = value
-        self.ttls[key] = time
+        if ex is not None:
+            self.ttls[key] = ex
         return True
+
+    def setex(self, key: str, time: int, value: str) -> bool:
+        return self.set(key, value, ex=time)
 
     def delete(self, *keys: str) -> int:
         deleted = 0

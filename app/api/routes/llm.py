@@ -146,7 +146,7 @@ async def save_job(request: Request) -> dict[str, Any]:
     from app.api.routes.jarvis import _artifact_store, _run_store
 
     artifacts = None
-    for rid in reversed(list(_run_store()._data.keys())):  # noqa: SLF001
+    for rid in _run_store().ids_newest_first():
         rec = _run_store().get(rid)
         if not rec or rec.get("session_id") != session_id:
             continue
@@ -208,8 +208,10 @@ async def update_saved_status(job_key: str, request: Request) -> dict[str, Any]:
 @router.get("/api/home/context")
 async def home_context(request: Request) -> dict[str, Any]:
     """Safe greeting facts for the JARVIS home screen."""
+    from datetime import UTC, datetime
+
     session_id, session = _session(request)
-    hour = __import__("datetime").datetime.now(__import__("datetime").UTC).hour
+    hour = datetime.now(UTC).hour
     if hour < 12:
         part = "morning"
     elif hour < 18:

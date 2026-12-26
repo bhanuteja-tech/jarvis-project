@@ -17,7 +17,7 @@ from app.config.settings import get_settings
 from app.jarvis.document_parser import DocumentParseError, extract, metadata
 from app.jarvis.orchestrator import JarvisOrchestrator
 from app.jarvis.redis_store import RedisSessionStore
-from app.jarvis.sessions import global_session_store
+from app.jarvis.sessions import Domain, SessionAccessDenied, global_session_store
 from app.resume_intelligence.models import AiWriteRequest
 from app.resume_intelligence.writer import ResumeWriter
 
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["jarvis"])
 
-_session_store = RedisSessionStore()
+_session_store = RedisSessionStore(in_memory_store=global_session_store)
 
 
 class _BoundedRunStore:
@@ -47,6 +47,9 @@ class _BoundedRunStore:
 
     def get(self, run_id: str) -> dict[str, Any] | None:
         return self._data.get(run_id)
+
+    def ids_newest_first(self) -> list[str]:
+        return list(reversed(self._data.keys()))
 
     def __contains__(self, run_id: object) -> bool:
         return run_id in self._data
@@ -81,7 +84,8 @@ def reset_stores_for_tests(disable_redis_socket: bool = True) -> None:
     global _runs, _run_artifacts, _session_store
     _runs = None
     _run_artifacts = None
-    _session_store = RedisSessionStore()
+    global_session_store.clear()
+    _session_store = RedisSessionStore(in_memory_store=global_session_store)
     if disable_redis_socket:
         _session_store._client = None
 
@@ -142,18 +146,27 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
         websocket.query_params.get("client_type") == "agent"
         or websocket.query_params.get("agent") == "true"
     )
-    if forced_domain in ("career", "computer"):
-        # Domain-exclusive endpoint: lock the session to the forced domain.
-        session = _session_store.get_or_create(
-            sid, user_id=user_id, domain=forced_domain, lock=True
+    try:
+        if forced_domain in ("career", "computer"):
+            # Domain-exclusive endpoint: lock the session to the forced domain.
+            session = _session_store.get_or_create(
+                sid, user_id=user_id, domain=forced_domain, lock=True
+            )
+        else:
+            # Legacy shared endpoint: honour mode / agent query params.
+            ws_mode = websocket.query_params.get("mode")
+            domain_choice: Domain = "computer" if (is_agent or ws_mode == "computer") else "career"
+            session = _session_store.get_or_create(sid, user_id=user_id, domain=domain_choice)
+            if ws_mode in ("career", "computer"):
+                session.mode = ws_mode
+    except SessionAccessDenied:
+        logger.warning(
+            "ws rejected: session '%s' owned by another user",
+            sid,
+            extra={"source": "jarvis"},
         )
-    else:
-        # Legacy shared endpoint: honour mode / agent query params.
-        ws_mode = websocket.query_params.get("mode")
-        domain_choice: Domain = "computer" if (is_agent or ws_mode == "computer") else "career"
-        session = _session_store.get_or_create(sid, user_id=user_id, domain=domain_choice)
-        if ws_mode in ("career", "computer"):
-            session.mode = ws_mode
+        await websocket.close(code=1008, reason="Session access denied")
+        return
 
     orchestrator = _get_orchestrator()
 
@@ -169,6 +182,7 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
         )
         if is_active:
             from datetime import UTC, datetime
+
             from fastapi import status as http_status
 
             logger.warning(
@@ -204,6 +218,7 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
         bound_dev = getattr(ctx, "agent_device_id", None)
         if in_grace and bound_dev and req_device_id != bound_dev:
             from datetime import UTC, datetime
+
             from fastapi import status as http_status
 
             logger.warning(
@@ -299,7 +314,24 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
 
     try:
         while True:
-            message = await websocket.receive_json()
+            try:
+                message = await websocket.receive_json()
+            except ValueError:
+                from datetime import UTC, datetime
+
+                await send({
+                    "type": "error",
+                    "seq": 0,
+                    "ts": datetime.now(UTC).isoformat(),
+                    "run_id": None,
+                    "data": {
+                        "code": "invalid_json",
+                        "message": "Malformed JSON message ignored.",
+                    },
+                })
+                continue
+            if not isinstance(message, dict):
+                continue
             msg_type = message.get("type")
 
             # Step 4: Handle agent registration
@@ -668,12 +700,23 @@ async def parse_resume(request: Request) -> dict[str, Any]:
                 status_code=400,
                 detail={"code": "empty_file", "message": "no file was provided"},
             )
-        data = await upload.read()
+        # Enforce upload size limit BEFORE buffering arbitrarily large bodies into RAM.
+        max_bytes = settings.max_resume_upload_bytes
+        data = await upload.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            await upload.close()
+            raise HTTPException(
+                status_code=413,
+                detail={
+                    "code": "file_too_large",
+                    "message": f"upload exceeds maximum allowed size ({max_bytes} bytes)",
+                },
+            )
         try:
             extracted = extract(
                 data=data,
                 filename=upload.filename,
-                max_bytes=settings.max_resume_upload_bytes,
+                max_bytes=max_bytes,
             )
         except DocumentParseError as exc:
             raise _document_error(exc) from None
@@ -800,22 +843,8 @@ async def custom_tailor_resume(request: Request) -> dict[str, Any]:
         analyzer = ResumeAnalyzer(settings)
         res = await analyzer.build_profile({"text": candidate_text})
         candidate_profile = res.model_dump()
-    else:
-        # Check if default resume text exists on filesystem
-        from pathlib import Path
 
-        default_resume_path = Path("bhanu_teja_resume.txt")
-        if default_resume_path.exists():
-            text = default_resume_path.read_text(encoding="utf-8")
-            analyzer = ResumeAnalyzer(settings)
-            res = await analyzer.build_profile({"text": text})
-            candidate_profile = res.model_dump()
-            if session:
-                session.candidate_input = {"text": text}
-                session.last_state = dict(session.last_state or {})
-                session.last_state["candidate_profile"] = candidate_profile
-
-    status_low = str(candidate_profile.get("status", "")).lower()
+    status_low = str((candidate_profile or {}).get("status", "")).lower()
     if not candidate_profile or status_low in {"failed", "skipped"}:
         raise HTTPException(
             status_code=400,
@@ -953,19 +982,6 @@ async def get_standout_suggestions(request: Request) -> dict[str, Any]:
         analyzer = ResumeAnalyzer(settings)
         res = await analyzer.build_profile({"text": body["candidate_text"].strip()})
         candidate_profile = res.model_dump()
-    else:
-        from pathlib import Path
-
-        default_resume_path = Path("bhanu_teja_resume.txt")
-        if default_resume_path.exists():
-            text = default_resume_path.read_text(encoding="utf-8")
-            analyzer = ResumeAnalyzer(settings)
-            res = await analyzer.build_profile({"text": text})
-            candidate_profile = res.model_dump()
-            if session:
-                session.candidate_input = {"text": text}
-                session.last_state = dict(session.last_state or {})
-                session.last_state["candidate_profile"] = candidate_profile
 
     status_low = str((candidate_profile or {}).get("status", "")).lower()
     if not candidate_profile or status_low in {"failed", "skipped"}:
@@ -1253,23 +1269,23 @@ async def resume_copilot_chat(request: Request) -> dict[str, Any]:
             if any(w in p_low for w in ["bullet", "experience", "metric", "rewrite", "polish"]):
                 suggestions.append({
                     "type": "bullet",
-                    "label": "Insert Polished Bullet",
+                    "label": "Insert STAR Template Bullet",
                     "content": (
-                        "Engineered high-throughput production services with async pipelines; "
-                        "reduced p95 latency by 35% and scaled system capacity to 10k+ req/s."
+                        "Engineered [system/component] using [verified technology] to "
+                        "[accomplish goal]; measured impact: [add your real metric]."
                     ),
                 })
             elif any(w in p_low for w in ["project", "portfolio", "standout"]):
                 suggestions.append({
                     "type": "project",
-                    "label": "Insert Standout Project",
+                    "label": "Insert Project Idea Outline",
                     "content": {
-                        "title": "Enterprise RAG System with Vector Profiling",
+                        "title": "Portfolio Project Idea (Customize Before Adding)",
                         "description": (
-                            "Architected an Enterprise RAG platform using PyTorch, FastAPI, "
-                            "and Qdrant with latency benchmarks."
+                            "Design and build a project aligned with the target role's core "
+                            "requirements, then document your real architecture and benchmarks."
                         ),
-                        "tech_stack": ["PyTorch", "FastAPI", "Docker"],
+                        "tech_stack": [str(s) for s in (resume_state.get("skills") or [])[:5]],
                     },
                 })
 
@@ -1320,9 +1336,12 @@ async def resume_copilot_chat_stream(request: Request) -> Any:
     context_lines.extend([
         "\nInstructions:",
         "1. Give direct, actionable, high-impact suggestions.",
-        "2. For bullet points: use the STAR method, start with strong action verbs, and include quantifiable metrics (latency, scale, throughput, efficiency, percentages).",
-        "3. For projects: propose enterprise architectures that impress hiring managers.",
-        "4. If asked to polish/rewrite a section, provide the polished, ATS-optimized version clearly so the user can easily adopt it.",
+        "2. ZERO FABRICATION: Never invent metrics, technologies, employers, or achievements "
+        "not present in the candidate evidence. Use placeholders if a metric is missing.",
+        "3. For bullet points: use the STAR method, start with strong action verbs, and "
+        "prioritize verified technical contributions.",
+        "4. If asked to polish/rewrite a section, provide the polished, ATS-optimized version "
+        "clearly so the user can easily adopt it.",
         "5. Keep the explanation punchy and professional.",
     ])
     system_prompt = "\n".join(context_lines)
@@ -1415,12 +1434,6 @@ async def resume_ats_audit(request: Request) -> dict[str, Any]:
         body = {}
 
     raw_resume = body.get("resume_text")
-    if raw_resume is None:
-        from pathlib import Path
-        default_resume_path = Path("bhanu_teja_resume.txt")
-        if default_resume_path.exists():
-            raw_resume = default_resume_path.read_text(encoding="utf-8")
-
     resume_text = str(raw_resume or "").strip()
     if not resume_text:
         raise HTTPException(status_code=400, detail="resume_text is required")

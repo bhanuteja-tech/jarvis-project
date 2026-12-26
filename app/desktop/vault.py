@@ -51,7 +51,22 @@ def get_fernet_key(key_material: str | bytes | SecretStr | None = None) -> bytes
             pass
 
     if not raw:
-        # Consistent dev/test fallback key
+        try:
+            from app.config.settings import get_settings
+
+            cfg = get_settings()
+            if cfg.environment == "production":
+                raise RuntimeError(
+                    "JARVIS_VAULT_SECRET_KEY must be configured in production."
+                )
+        except RuntimeError:
+            raise
+        except Exception:
+            pass
+        logger.warning(
+            "JARVIS_VAULT_SECRET_KEY is not set; using development fallback key "
+            "(NEVER use in production)."
+        )
         digest = hashlib.sha256(b"jarvis-dev-vault-secret-key-salt").digest()
         return base64.urlsafe_b64encode(digest)
 

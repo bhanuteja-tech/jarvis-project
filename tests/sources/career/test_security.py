@@ -113,5 +113,10 @@ class TestIpGate:
         assert excinfo.value.reason == "private_ip"
 
     async def test_assert_public_host_returns_validated_ips(self) -> None:
-        ips = await assert_public_host("example.com")
-        assert ips  # default resolver ran; loopback not asserted here
+        from tests.support import fake_resolver
+
+        ips = await assert_public_host(
+            "example.com",
+            resolver=fake_resolver({"example.com": ["93.184.216.34"]}),
+        )
+        assert ips == ["93.184.216.34"]

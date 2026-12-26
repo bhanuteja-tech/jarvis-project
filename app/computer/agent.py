@@ -2671,10 +2671,10 @@ class LLMComputerAgent:
     ) -> VerificationResult:
         """Run task-specific verification against live computer observation."""
         if tool_name in ("open_application", "open_browser", "launch_browser"):
-            app = arguments.get("application", "") or "browser"
-            active_app = observation.get("active_application", "")
+            app = str(arguments.get("application") or "browser")
+            active_app = str(observation.get("active_application") or "")
             # Check window title or active application
-            if app.lower() in active_app.lower() or active_app.lower() in app.lower():
+            if active_app and (app.lower() in active_app.lower() or active_app.lower() in app.lower()):
                 return VerificationResult(
                     success=True,
                     confidence=1.0,
@@ -2693,9 +2693,9 @@ class LLMComputerAgent:
                 )
 
         if tool_name == "open_folder":
-            path = arguments.get("path", "")
-            cur_dir = observation.get("current_directory", "")
-            if path.lower() in cur_dir.lower():
+            path = str(arguments.get("path") or "")
+            cur_dir = str(observation.get("current_directory") or "")
+            if path and cur_dir and path.lower() in cur_dir.lower():
                 return VerificationResult(
                     success=True,
                     confidence=1.0,

@@ -243,7 +243,53 @@ class Settings(BaseSettings):
     jarvis_confirmation_timeout_seconds: float = 120.0
     jarvis_disconnect_grace_period_seconds: float = 15.0
 
+    #: Deployment environment: development | staging | production
+    environment: str = "development"
+    #: Comma-separated allowed CORS origins for browser clients.
+    cors_allow_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    #: Phase 13: API rate limiting (per-IP per minute; auth routes stricter).
+    rate_limit_enabled: bool = True
+    rate_limit_auth_per_minute: int = Field(default=30, ge=1, le=10_000)
+    rate_limit_api_per_minute: int = Field(default=180, ge=1, le=100_000)
+    #: Expose Prometheus /metrics endpoint (disable or protect behind ingress in prod).
+    metrics_enabled: bool = True
+
     log_level: str = "INFO"
+
+    @field_validator("environment")
+    @classmethod
+    def _normalize_environment(cls, value: str) -> str:
+        normalized = (value or "development").strip().lower()
+        allowed = {"development", "staging", "production", "test"}
+        if normalized not in allowed:
+            raise ValueError(f"environment must be one of {sorted(allowed)}")
+        return normalized
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_allow_origins.split(",") if o.strip()]
+
+    def validate_production_safety(self) -> None:
+        """Fail fast at startup if insecure defaults are active in production."""
+        if self.environment != "production":
+            return
+        jwt_secret = self.jwt_secret_key.get_secret_value()
+        if not jwt_secret or jwt_secret == "change-me-in-production-jwt-secret-key-32b":
+            raise RuntimeError(
+                "PRODUCTION SAFETY ERROR: JWT_SECRET_KEY must be set to a strong unique secret."
+            )
+        if len(jwt_secret) < 32:
+            raise RuntimeError(
+                "PRODUCTION SAFETY ERROR: JWT_SECRET_KEY must be at least 32 characters."
+            )
+        if not self.jarvis_vault_secret_key.get_secret_value().strip():
+            raise RuntimeError(
+                "PRODUCTION SAFETY ERROR: JARVIS_VAULT_SECRET_KEY must be set in production."
+            )
+        if self.jarvis_allow_unauthenticated:
+            raise RuntimeError(
+                "PRODUCTION SAFETY ERROR: JARVIS_ALLOW_UNAUTHENTICATED must be false in production."
+            )
 
     @field_validator("log_level")
     @classmethod

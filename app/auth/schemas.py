@@ -51,3 +51,4 @@ class TokenPayload(BaseModel):
     email: str | None = None
     type: str = "access"
     exp: int | None = None
+    jti: str | None = None

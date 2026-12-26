@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from app.config.settings import Settings, get_settings
@@ -29,7 +29,7 @@ from app.llm.decision_engine import DecisionResult
 logger = logging.getLogger(__name__)
 
 
-class RouteTier(str, Enum):
+class RouteTier(StrEnum):
     LOCAL_FAST = "LOCAL_FAST"
     CLOUD_DEEP = "CLOUD_DEEP"
 

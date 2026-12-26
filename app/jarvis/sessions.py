@@ -18,8 +18,10 @@ Domain isolation (Phase critical-fix):
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from threading import Lock
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -348,9 +350,33 @@ class CareerSession(Session):
         return self._planner
 
 
+class SessionAccessDenied(PermissionError):
+    """Raised when a caller attempts to access a session owned by another user."""
+
+
 class InMemorySessionStore:
-    def __init__(self) -> None:
-        self._sessions: dict[str, Session] = {}
+    def __init__(self, max_sessions: int = 10_000) -> None:
+        self._max_sessions = max(1, int(max_sessions))
+        self._lock = Lock()
+        self._sessions: OrderedDict[str, Session] = OrderedDict()
+
+    def _evict_if_needed(self) -> None:
+        while len(self._sessions) > self._max_sessions:
+            self._sessions.popitem(last=False)
+
+    def put(self, session: Session) -> None:
+        with self._lock:
+            self._sessions.pop(session.session_id, None)
+            self._sessions[session.session_id] = session
+            self._evict_if_needed()
+
+    def pop(self, session_id: str) -> Session | None:
+        with self._lock:
+            return self._sessions.pop(session_id, None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._sessions.clear()
 
     def get_or_create(
         self,
@@ -361,7 +387,22 @@ class InMemorySessionStore:
         lock: bool = False,
     ) -> Session:
         key = session_id or str(uuid4())
-        if key not in self._sessions:
+        with self._lock:
+            existing = self._sessions.get(key)
+            if existing is not None:
+                if (
+                    existing.user_id != "default"
+                    and user_id != "default"
+                    and existing.user_id != user_id
+                ):
+                    raise SessionAccessDenied(
+                        f"Session '{key}' belongs to another user."
+                    )
+                self._sessions.move_to_end(key)
+                if lock:
+                    existing.lock_domain()
+                return existing
+
             now_iso = datetime.now(UTC).isoformat()
             if domain == "computer":
                 sess: Session = ComputerSession(
@@ -374,10 +415,15 @@ class InMemorySessionStore:
             if lock:
                 sess.lock_domain()
             self._sessions[key] = sess
-        return self._sessions[key]
+            self._evict_if_needed()
+            return sess
 
     def get(self, session_id: str) -> Session | None:
-        return self._sessions.get(session_id)
+        with self._lock:
+            sess = self._sessions.get(session_id)
+            if sess is not None:
+                self._sessions.move_to_end(session_id)
+            return sess
 
 
 global_session_store = InMemorySessionStore()
@@ -389,5 +435,6 @@ __all__ = [
     "DomainViolation",
     "InMemorySessionStore",
     "Session",
+    "SessionAccessDenied",
     "global_session_store",
 ]
