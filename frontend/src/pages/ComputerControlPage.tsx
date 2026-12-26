@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import {
   ShieldCheck,
   CheckCircle2,
@@ -16,10 +16,11 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { useStore } from '../store/useStore'
-import { ConfirmationInterlock } from '../components/ConfirmationInterlock'
+import { ConfirmationInterlock, type ConfirmationRequest } from '../components/ConfirmationInterlock'
 
 interface ComputerControlPageProps {
   sendMessage: (text: string) => void
+  sendConfirmation?: (actionId: string, approved: boolean) => void
 }
 
 const QUICK_CARDS = [
@@ -55,10 +56,34 @@ const QUICK_CARDS = [
 
 const PIPELINE_STAGES = ['Plan', 'Act', 'Observe', 'Verify'] as const
 
-function StatusIndicator({ verified }: { verified: boolean | null }) {
+function StatusIndicator({
+  verified,
+  isRunning,
+  needsConfirm,
+}: {
+  verified: boolean | null
+  isRunning: boolean
+  needsConfirm: boolean
+}) {
+  if (needsConfirm) {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-amber-300 bg-amber-500/10 border border-amber-500/30 whitespace-nowrap">
+        <Clock size={11} className="animate-pulse" />
+        <span>Awaiting approval</span>
+      </span>
+    )
+  }
+  if (isRunning) {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-cyan-200 bg-cyan-500/10 border border-cyan-500/30 whitespace-nowrap">
+        <Clock size={11} className="animate-spin" />
+        <span>Running</span>
+      </span>
+    )
+  }
   if (verified === true) {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/30">
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 whitespace-nowrap">
         <CheckCircle2 size={12} />
         <span>Verified</span>
       </span>
@@ -66,25 +91,76 @@ function StatusIndicator({ verified }: { verified: boolean | null }) {
   }
   if (verified === false) {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-rose-300 bg-rose-500/10 border border-rose-500/30">
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-rose-300 bg-rose-500/10 border border-rose-500/30 whitespace-nowrap">
         <XCircle size={12} />
         <span>Unverified</span>
       </span>
     )
   }
   return (
-    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-jarvis-muted bg-jarvis-surface/50 border border-jarvis-border/50">
+    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-jarvis-muted bg-jarvis-surface/50 border border-jarvis-border/50 whitespace-nowrap">
       <Clock size={11} />
       <span>Ready</span>
     </span>
   )
 }
 
-export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
+export function ComputerControlPage({ sendMessage, sendConfirmation }: ComputerControlPageProps) {
   const { computerState, computerContext } = useStore()
   const [debugOpen, setDebugOpen] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+
+  const handleApproveConfirm = useCallback(
+    (actionId: string) => {
+      if (sendConfirmation) {
+        sendConfirmation(actionId, true)
+      } else {
+        sendMessage('yes, confirm and send')
+      }
+    },
+    [sendConfirmation, sendMessage],
+  )
+
+  const handleDeclineConfirm = useCallback(
+    (actionId: string) => {
+      if (sendConfirmation) {
+        sendConfirmation(actionId, false)
+      } else {
+        sendMessage('cancel action')
+      }
+    },
+    [sendConfirmation, sendMessage],
+  )
+
+  const confirmRequest = useMemo<ConfirmationRequest | null>(() => {
+    if (!computerState.needsConfirm) return null
+    return {
+      actionId: computerState.confirmActionId || computerState.taskId || 'pending-action',
+      tool: computerState.confirmTool || 'computer_action',
+      target: computerState.target || 'requested target',
+      params: computerState.confirmParams || undefined,
+      blastRadius: computerState.blastRadius || undefined,
+      dangerLevel: computerState.dangerLevel || 'high',
+      confirmationTimeoutSeconds: computerState.confirmationTimeoutSeconds ?? 120,
+      timeoutSeconds: computerState.timeoutSeconds ?? 30,
+      onApprove: handleApproveConfirm,
+      onDecline: handleDeclineConfirm,
+    }
+  }, [
+    computerState.needsConfirm,
+    computerState.confirmActionId,
+    computerState.taskId,
+    computerState.confirmTool,
+    computerState.target,
+    computerState.confirmParams,
+    computerState.blastRadius,
+    computerState.dangerLevel,
+    computerState.confirmationTimeoutSeconds,
+    computerState.timeoutSeconds,
+    handleApproveConfirm,
+    handleDeclineConfirm,
+  ])
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -135,7 +211,7 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
   const activeUrl = isExplorer
     ? activeDirectory
     : computerContext.currentUrl ||
-      (computerContext.domain ? `https://${computerContext.domain}` : 'No active page')
+    (computerContext.domain ? `https://${computerContext.domain}` : 'No active page')
 
   // Visual stage index for the Plan -> Act -> Observe -> Verify bar
   const activeStageIdx = computerState.lastVerified === true
@@ -150,16 +226,17 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
       <div className="h-12 px-4 sm:px-6 border-b border-white/10 flex items-center justify-between shrink-0 bg-[#12161E]/90 backdrop-blur text-xs">
         <div className="flex items-center gap-2.5 min-w-0">
           <span
-            className={`w-2 h-2 rounded-full shrink-0 ${
-              computerState.isRunning ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
-            }`}
+            className={`w-2 h-2 rounded-full shrink-0 ${computerState.isRunning ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
+              }`}
           />
           <span className="font-semibold text-white whitespace-nowrap">Mission Console</span>
           <span className="text-white/20 hidden sm:inline">|</span>
           <span className="text-jarvis-muted text-[11px] truncate hidden sm:inline">
-            {computerState.isRunning
-              ? 'Executing verified steps...'
-              : 'Ready for your next instruction'}
+            {computerState.needsConfirm
+              ? 'Waiting for your approval'
+              : computerState.isRunning
+                ? 'Executing verified steps...'
+                : 'Ready for your next instruction'}
           </span>
         </div>
 
@@ -174,7 +251,11 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
               <span>Stop</span>
             </button>
           )}
-          <StatusIndicator verified={computerState.lastVerified} />
+          <StatusIndicator
+            verified={computerState.lastVerified}
+            isRunning={computerState.isRunning}
+            needsConfirm={computerState.needsConfirm}
+          />
         </div>
       </div>
 
@@ -185,27 +266,33 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
           {/* Live Execution Pipeline Strip */}
           <div className="px-4 sm:px-6 py-2.5 border-b border-white/5 bg-[#10141B]/70 flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-hide">
             {PIPELINE_STAGES.map((stage, idx) => {
-              const done = activeStageIdx > idx
-              const active = activeStageIdx === idx
+              const failedStage =
+                computerState.lastVerified === false &&
+                !computerState.isRunning &&
+                idx === Math.min(3, Math.max(0, computerState.currentStepIdx))
+              const done = !failedStage && activeStageIdx > idx
+              const active = !failedStage && activeStageIdx === idx
               return (
                 <div key={stage} className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                   <span
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-medium border transition-colors ${
-                      done
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-medium border transition-colors ${failedStage
+                      ? 'text-rose-300 bg-rose-500/10 border-rose-500/35'
+                      : done
                         ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
                         : active
                           ? 'text-cyan-200 bg-cyan-500/15 border-cyan-400/40'
                           : 'text-jarvis-muted/70 bg-white/[0.02] border-white/10'
-                    }`}
+                      }`}
                   >
                     <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        done
+                      className={`w-1.5 h-1.5 rounded-full ${failedStage
+                        ? 'bg-rose-400'
+                        : done
                           ? 'bg-emerald-400'
                           : active
                             ? 'bg-cyan-400 animate-pulse'
                             : 'bg-white/20'
-                      }`}
+                        }`}
                     />
                     {stage}
                   </span>
@@ -219,6 +306,9 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
 
           {/* Scrollable Journal / Friendly Empty State */}
           <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 scrollbar-thin">
+            {confirmRequest && (
+              <ConfirmationInterlock request={confirmRequest} />
+            )}
             {computerState.planDescription ? (
               <div className="p-4 rounded-2xl bg-[#131822] border border-white/10 space-y-3 shadow-lg">
                 <div className="flex items-center justify-between border-b border-white/10 pb-2 text-xs">
@@ -244,15 +334,14 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
                       return (
                         <div
                           key={idx}
-                          className={`flex items-center gap-3 p-2.5 rounded-xl border text-xs transition-colors ${
-                            isActive
-                              ? 'bg-cyan-500/10 border-cyan-400/35 text-white'
-                              : isDone
-                                ? result?.verified === false
-                                  ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
-                                  : 'bg-emerald-500/5 border-emerald-500/20 text-jarvis-light'
-                                : 'bg-white/[0.02] border-white/5 text-jarvis-muted/70'
-                          }`}
+                          className={`flex items-center gap-3 p-2.5 rounded-xl border text-xs transition-colors ${isActive
+                            ? 'bg-cyan-500/10 border-cyan-400/35 text-white'
+                            : isDone
+                              ? result?.verified === false
+                                ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                                : 'bg-emerald-500/5 border-emerald-500/20 text-jarvis-light'
+                              : 'bg-white/[0.02] border-white/5 text-jarvis-muted/70'
+                            }`}
                         >
                           <span className="w-5 h-5 rounded-full flex items-center justify-center shrink-0 bg-black/30">
                             {isDone ? (
@@ -268,15 +357,14 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
                             )}
                           </span>
 
-                          <span className="flex-1 truncate">{step}</span>
+                          <span className="flex-1 min-w-0 break-words">{step}</span>
 
                           {result && (
                             <span
-                              className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${
-                                result.verified === false
-                                  ? 'text-rose-300 bg-rose-500/10'
-                                  : 'text-emerald-300 bg-emerald-500/10'
-                              }`}
+                              className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${result.verified === false
+                                ? 'text-rose-300 bg-rose-500/10'
+                                : 'text-emerald-300 bg-emerald-500/10'
+                                }`}
                             >
                               {result.verified === false ? 'Failed' : 'Verified'}
                             </span>
@@ -349,7 +437,7 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
                 name="computer_instruction"
                 type="text"
                 aria-label="Instruct Jarvis"
-                placeholder="Instruct Jarvis... (e.g. 'Open ~/Desktop and find report.pdf')"
+                placeholder="Instruct Jarvis... (e.g. 'Open Downloads')"
                 onKeyDown={handleKeyDown}
                 className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[#0C0F14] border border-white/10 text-xs text-white placeholder-jarvis-muted focus-visible:ring-2 focus-visible:ring-cyan-400/60 focus-visible:outline-none transition-colors"
               />
@@ -399,28 +487,25 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
                   <Globe size={13} className="text-emerald-400" />
                   <span>{isExplorer ? 'Folder' : 'Page'}</span>
                 </span>
-                <span className="text-jarvis-light font-mono text-[11px] truncate">{activeUrl}</span>
+                <span className="flex items-center gap-1.5 min-w-0">
+                  {computerState.lastVerified === false && isExplorer && (
+                    <span className="text-[9px] font-mono uppercase tracking-wide text-amber-300/80 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded shrink-0">
+                      prev
+                    </span>
+                  )}
+                  <span
+                    className={`font-mono text-[11px] truncate ${
+                      computerState.lastVerified === false && isExplorer
+                        ? 'text-jarvis-muted'
+                        : 'text-jarvis-light'
+                    }`}
+                  >
+                    {activeUrl}
+                  </span>
+                </span>
               </div>
             </div>
           </div>
-
-          {/* Safety Interlock */}
-          {computerState.needsConfirm && (
-            <ConfirmationInterlock
-              request={{
-                actionId: computerState.taskId || 'pending-action',
-                tool: 'computer_action',
-                target: computerState.target || 'requested target',
-                blastRadius: computerState.blastRadius || undefined,
-                dangerLevel: computerState.dangerLevel || 'high',
-                confirmationTimeoutSeconds: computerState.confirmationTimeoutSeconds ?? 120,
-                timeoutSeconds: computerState.timeoutSeconds ?? 30,
-                onApprove: () => sendMessage('yes, confirm and send'),
-                onDecline: () => sendMessage('cancel action'),
-              }}
-              isMobileSticky={true}
-            />
-          )}
 
           {/* Diagnostic Telemetry Accordion */}
           <div className="border border-white/10 bg-[#131822] rounded-2xl overflow-hidden text-xs">

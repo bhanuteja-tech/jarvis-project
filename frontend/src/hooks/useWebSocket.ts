@@ -385,6 +385,13 @@ export function useWebSocket(wsPath?: string) {
       case 'run_cancelled': {
         store.setIsProcessing(false)
         store.setProcessingStage('')
+        store.setComputerState({
+          isRunning: false,
+          needsConfirm: false,
+          confirmTool: null,
+          confirmParams: null,
+          confirmActionId: null,
+        })
         if (!continuousVoiceController.getDebugData().isActive) {
           store.setAiCoreState('idle')
           store.setAiCoreLabel('Ready')
@@ -498,18 +505,22 @@ export function useWebSocket(wsPath?: string) {
 
       case 'computer_step_done':
       case 'computer_step_verified': {
+        const stepId = data.step_id || ''
         const prevResults = useStore.getState().computerState.stepResults
-        store.setComputerState({
-          stepResults: [...prevResults, {
-            step_id: data.step_id || '',
-            description: data.description || '',
-            verified: data.verified ?? true,
-            reason: data.reason,
-            confidence: data.confidence,
-          }],
-        })
+        const nextEntry = {
+          step_id: stepId,
+          description: data.description || '',
+          verified: data.verified ?? true,
+          reason: data.reason,
+          confidence: data.confidence,
+        }
+        const existingIdx = stepId ? prevResults.findIndex(r => r.step_id === stepId) : -1
+        const nextResults = existingIdx >= 0
+          ? prevResults.map((r, i) => (i === existingIdx ? nextEntry : r))
+          : [...prevResults, nextEntry]
+        store.setComputerState({ stepResults: nextResults })
         const activities = useStore.getState().activities
-        const act = activities.find(a => a.id === `step-${data.step_id || ''}` && a.status === 'active')
+        const act = activities.find(a => a.id === `step-${stepId}` && a.status === 'active')
         if (act) store.updateActivity(act.id, { status: 'completed', label: `✅ ${act.label.replace('⚙️ ', '')}` })
         continuousVoiceController.updateDiagnosticData({
           verification: (data.verified ?? true) ? 'SUCCESS' : 'FAILED',
@@ -519,17 +530,21 @@ export function useWebSocket(wsPath?: string) {
       }
 
       case 'computer_step_failed': {
+        const stepId = data.step_id || ''
         const prevResults = useStore.getState().computerState.stepResults
-        store.setComputerState({
-          stepResults: [...prevResults, {
-            step_id: data.step_id || '',
-            description: data.description || '',
-            verified: false,
-            reason: data.reason,
-          }],
-        })
+        const nextEntry = {
+          step_id: stepId,
+          description: data.description || '',
+          verified: false,
+          reason: data.reason,
+        }
+        const existingIdx = stepId ? prevResults.findIndex(r => r.step_id === stepId) : -1
+        const nextResults = existingIdx >= 0
+          ? prevResults.map((r, i) => (i === existingIdx ? nextEntry : r))
+          : [...prevResults, nextEntry]
+        store.setComputerState({ stepResults: nextResults })
         const activities = useStore.getState().activities
-        const act = activities.find(a => a.id === `step-${data.step_id || ''}` && a.status === 'active')
+        const act = activities.find(a => a.id === `step-${stepId}` && a.status === 'active')
         if (act) store.updateActivity(act.id, { status: 'error', label: `❌ ${act.label.replace('⚙️ ', '')}` })
         continuousVoiceController.updateDiagnosticData({
           verification: 'FAILED',
@@ -544,6 +559,7 @@ export function useWebSocket(wsPath?: string) {
           app.toLowerCase().includes('explorer') ||
           app.toLowerCase().includes('desktop')
         )
+        const currComp = useStore.getState().computerState
         store.setComputerState({
           activeApplication: data.active_application,
           currentDirectory: data.current_directory,
@@ -551,11 +567,11 @@ export function useWebSocket(wsPath?: string) {
           currentUrl: data.current_url,
           isExplorerActive: isExplorer,
           intent: data.current_intent || data.last_intent || null,
-          target: data.last_target || null,
+          target: currComp.needsConfirm ? currComp.target : (data.last_target || null),
           browser: isExplorer ? 'None' : (data.browser_name || data.browser || null),
           observation: data.last_observation || null,
           verification: data.last_verification || null,
-          taskId: data.current_task_id || null,
+          taskId: currComp.needsConfirm ? currComp.taskId : (data.current_task_id || null),
         })
         continuousVoiceController.updateDiagnosticData({
           activeApplication: data.active_application,
@@ -614,11 +630,23 @@ export function useWebSocket(wsPath?: string) {
       case 'computer_needs_confirm':
       case 'confirmation_required': {
         const requiresConfirm = data.requires_confirmation ?? true
+        const params = data.params || data.arguments || null
+        const targetLabel =
+          data.target ||
+          params?.recipient ||
+          params?.path ||
+          params?.url ||
+          data.tool ||
+          'requested action'
         store.setComputerState({
+          isRunning: true,
           needsConfirm: requiresConfirm,
+          confirmTool: data.tool || null,
+          confirmParams: params,
+          confirmActionId: data.action_id || data.task_id || null,
           confirmationTimeoutSeconds: data.confirmation_timeout_seconds ?? (requiresConfirm ? 120 : null),
           timeoutSeconds: data.timeout_seconds ?? 30,
-          target: data.target || data.tool || data.params?.path || data.params?.url,
+          target: targetLabel,
           blastRadius: data.blast_radius || data.confirmation_prompt || data.description,
           dangerLevel: data.danger_level || (data.tool?.includes('delete') ? 'critical' : 'high'),
           taskId: data.action_id || data.task_id,
@@ -632,15 +660,62 @@ export function useWebSocket(wsPath?: string) {
         break
       }
 
-      case 'computer_response': {
+      case 'task_completed': {
         store.setComputerState({
           isRunning: false,
+          lastVerified: data.verified ?? true,
+          needsConfirm: false,
+          confirmTool: null,
+          confirmParams: null,
+          confirmActionId: null,
+        })
+        store.setAiCoreState('idle')
+        store.setAiCoreLabel('Ready')
+        break
+      }
+
+      case 'task_failed':
+      case 'circuit_breaker_tripped': {
+        store.setComputerState({
+          isRunning: false,
+          lastVerified: false,
+          needsConfirm: false,
+          confirmTool: null,
+          confirmParams: null,
+          confirmActionId: null,
+          ...(data.reason ? { lastResponse: data.reason } : {}),
+        })
+        store.setAiCoreState('idle')
+        store.setAiCoreLabel('Ready')
+        break
+      }
+
+      case 'task_cancelled': {
+        store.setComputerState({
+          isRunning: false,
+          needsConfirm: false,
+          confirmTool: null,
+          confirmParams: null,
+          confirmActionId: null,
+          lastResponse: 'Action cancelled — nothing was executed.',
+        })
+        store.setAiCoreState('idle')
+        store.setAiCoreLabel('Ready')
+        break
+      }
+
+      case 'computer_response': {
+        const needsConfirm = data.needs_confirm ?? false
+        store.setComputerState({
+          isRunning: needsConfirm,
           lastVerified: data.verified ?? null,
           lastResponse: data.text || '',
-          needsConfirm: data.needs_confirm ?? false,
-          confirmationTimeoutSeconds: data.needs_confirm ? (data.confirmation_timeout_seconds ?? 120) : null,
+          needsConfirm,
+          ...(needsConfirm
+            ? { confirmationTimeoutSeconds: data.confirmation_timeout_seconds ?? 120 }
+            : { confirmTool: null, confirmParams: null, confirmActionId: null, confirmationTimeoutSeconds: null }),
         })
-        if (!data.needs_confirm) {
+        if (!needsConfirm) {
           store.setAiCoreState('idle')
           store.setAiCoreLabel('Ready')
         }
@@ -811,9 +886,36 @@ export function useWebSocket(wsPath?: string) {
     }
   }, [])
 
+  const sendConfirmation = useCallback((actionId: string, approved: boolean) => {
+    const store = useStore.getState()
+    const toolName = store.computerState.confirmTool || 'action'
+    store.setComputerState({
+      needsConfirm: false,
+      confirmTool: null,
+      confirmParams: null,
+      confirmActionId: null,
+      ...(approved ? { isRunning: true } : { isRunning: false }),
+    })
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      setMessages(prev => [...prev, {
+        id: nextId(),
+        role: 'status' as const,
+        text: approved ? `Authorized ${toolName}.` : `Declined ${toolName} — nothing executed.`,
+        timestamp: Date.now(),
+      }])
+      wsRef.current.send(JSON.stringify({
+        type: 'confirm_action',
+        action_id: actionId,
+        approved,
+        mode: store.appMode,
+      }))
+    }
+  }, [])
+
   return {
     messages,
     sendMessage,
+    sendConfirmation,
     sendVoiceTurn,
     sendVoiceBargeIn,
     sendResumeFile,

@@ -815,6 +815,86 @@ class JarvisOrchestrator:
             )
             return
 
+        if message_type == "confirm_action":
+            if effective_mode != "computer":
+                await emitter.emit(
+                    ev.EventType.ERROR,
+                    message="Action confirmation is only available in Computer Control mode.",
+                )
+                return
+            agent = getattr(session, "computer_agent", None)
+            pending = (
+                getattr(getattr(agent, "state", None), "pending_confirmation", None)
+                if agent is not None
+                else None
+            )
+            req_action_id = message.get("action_id")
+            approved = bool(message.get("approved", False))
+            self._run_counter += 1
+            run_id = (
+                f"run_{session.session_id[:8]}_{self._run_counter:04d}_{time.time_ns()}"
+            )
+            if not pending:
+                await emitter.emit(ev.EventType.AGENT_STARTED, run_id=run_id, action="confirm_action")
+                await self._speak(
+                    emitter,
+                    run_id,
+                    "There is no pending action waiting for approval.",
+                )
+                await emitter.emit(ev.EventType.AGENT_COMPLETED, run_id=run_id)
+                return
+            pending_task_id = pending.get("task_id")
+            if req_action_id and pending_task_id and req_action_id != pending_task_id:
+                await emitter.emit(ev.EventType.AGENT_STARTED, run_id=run_id, action="confirm_action")
+                await emitter.emit(
+                    ev.EventType.ERROR,
+                    run_id=run_id,
+                    message="Confirmation ID did not match the active pending action.",
+                )
+                await emitter.emit(ev.EventType.AGENT_COMPLETED, run_id=run_id)
+                return
+
+            # Clear pending confirmation immediately so approvals are strictly single-use
+            agent.state.pending_confirmation = None
+            if not approved:
+                await emitter.emit(ev.EventType.AGENT_STARTED, run_id=run_id, action="cancel_action")
+                await emitter.emit(
+                    ev.EventType.TASK_CANCELLED,
+                    run_id=run_id,
+                    task_id=pending_task_id,
+                )
+                await self._speak(
+                    emitter,
+                    run_id,
+                    "Action cancelled — nothing was executed.",
+                )
+                await emitter.emit(ev.EventType.AGENT_COMPLETED, run_id=run_id)
+                return
+
+            confirmed_payload = {
+                "tool": pending.get("tool", ""),
+                "arguments": pending.get("arguments") or {},
+            }
+            prompt_text = pending.get("prompt") or f"Execute confirmed {confirmed_payload['tool']}"
+            await emitter.emit(
+                ev.EventType.AGENT_STARTED,
+                run_id=run_id,
+                action="computer_control",
+                params={"confirmed_tool": confirmed_payload["tool"]},
+            )
+            self._spawn_run(
+                emitter,
+                run_id,
+                lambda: self._handle_semantic_computer_control(
+                    prompt_text,
+                    emitter,
+                    run_id,
+                    session=session,
+                    confirmed_action=confirmed_payload,
+                ),
+            )
+            return
+
         if message_type in ("chat", "voice_turn"):
             is_voice = (message_type == "voice_turn")
             generation = message.get("generation")
@@ -907,21 +987,111 @@ class JarvisOrchestrator:
                 clean_text = text.strip().lower()
                 clean_punct = re.sub(r"[^\w\s]", "", clean_text)
 
-                # 1. Stop / Cancel / Interrupt Check
-                if clean_punct in ("stop", "cancel", "halt", "abort", "interrupt"):
-                    had_active = self._current_task is not None and not self._current_task.done()
-                    if hasattr(session, "computer_agent") and session.computer_agent is not None:
-                        session.computer_agent.cancel_current_task()
-                    await self._cancel(emitter, quiet=not had_active)
-                    await emitter.emit(
-                        ev.EventType.RUN_CANCELLED,
-                        code="interrupted",
-                        message="Action stopped.",
+                # 1. Stop / Cancel / Interrupt / Pending Confirmation Check
+                cancel_phrases = {
+                    "stop",
+                    "cancel",
+                    "cancel action",
+                    "halt",
+                    "abort",
+                    "interrupt",
+                    "decline",
+                    "deny",
+                    "reject",
+                    "no",
+                    "no cancel",
+                    "dont send",
+                }
+                confirm_phrases = {
+                    "yes",
+                    "confirm",
+                    "approve",
+                    "authorize",
+                    "yes confirm",
+                    "yes confirm and send",
+                    "yes send it",
+                    "send it",
+                    "go ahead",
+                }
+                _agent = getattr(session, "computer_agent", None)
+                _pending = (
+                    getattr(getattr(_agent, "state", None), "pending_confirmation", None)
+                    if _agent is not None
+                    else None
+                )
+                if _pending and clean_punct in confirm_phrases:
+                    _pending_copy = dict(_pending)
+                    _agent.state.pending_confirmation = None
+                    self._run_counter += 1
+                    run_id = (
+                        f"run_{session.session_id[:8]}_{self._run_counter:04d}_{time.time_ns()}"
                     )
-                    await self._speak(
-                        emitter, None, "Stopped.", is_voice=is_voice, generation=generation
+                    confirmed_payload = {
+                        "tool": _pending_copy.get("tool", ""),
+                        "arguments": _pending_copy.get("arguments") or {},
+                    }
+                    prompt_text = (
+                        _pending_copy.get("prompt")
+                        or f"Execute confirmed {confirmed_payload['tool']}"
+                    )
+                    await emitter.emit(
+                        ev.EventType.AGENT_STARTED,
+                        run_id=run_id,
+                        action="computer_control",
+                        params={"confirmed_tool": confirmed_payload["tool"]},
+                    )
+                    self._spawn_run(
+                        emitter,
+                        run_id,
+                        lambda: self._handle_semantic_computer_control(
+                            prompt_text,
+                            emitter,
+                            run_id,
+                            session=session,
+                            is_voice=is_voice,
+                            generation=generation,
+                            confirmed_action=confirmed_payload,
+                        ),
                     )
                     return
+
+                if clean_punct in cancel_phrases:
+                    _had_pending = _pending is not None
+                    if _agent is not None and getattr(_agent, "state", None) is not None:
+                        _agent.state.pending_confirmation = None
+                    had_active = self._current_task is not None and not self._current_task.done()
+                    if _agent is not None:
+                        _agent.cancel_current_task()
+                    await self._cancel(emitter, quiet=not had_active)
+                    self._run_counter += 1
+                    run_id = (
+                        f"run_{session.session_id[:8]}_{self._run_counter:04d}_{time.time_ns()}"
+                    )
+                    await emitter.emit(
+                        ev.EventType.RUN_CANCELLED,
+                        run_id=run_id,
+                        code="interrupted",
+                        message="Action cancelled — nothing was executed." if _had_pending else "Action stopped.",
+                    )
+                    if _had_pending:
+                        await emitter.emit(
+                            ev.EventType.TASK_CANCELLED,
+                            run_id=run_id,
+                            task_id=_pending.get("task_id"),
+                        )
+                    await self._speak(
+                        emitter,
+                        run_id,
+                        "Action cancelled — nothing was executed." if _had_pending else "Stopped.",
+                        is_voice=is_voice,
+                        generation=generation,
+                    )
+                    await emitter.emit(ev.EventType.AGENT_COMPLETED, run_id=run_id)
+                    return
+
+                # Clear any stale pending confirmation if the user moves on to a new request
+                if _pending and _agent is not None:
+                    _agent.state.pending_confirmation = None
 
                 # 2. Career Domain Barrier Check (Hard isolation)
                 _career_keywords = (
@@ -962,7 +1132,7 @@ class JarvisOrchestrator:
                         "Computer Control Commands:\n"
                         "• Open apps: 'Open Chrome', 'Open Edge', 'Open VS Code', 'Open WhatsApp'\n"
                         "• Browsing: 'Open YouTube', 'Search LangGraph on YouTube'\n"
-                        "• Navigation: 'Find lohith122 on GitHub', 'Go back', 'Close this tab'\n"
+                        "• Navigation: 'Search GitHub for FastAPI', 'Go back', 'Close this tab'\n"
                         "• Files: 'Open Desktop', 'Open Downloads', 'Count files on desktop'\n"
                         "• Voice: 'Stop', 'Bye Jarvis' to end session."
                     )
@@ -1301,6 +1471,7 @@ class JarvisOrchestrator:
         *,
         is_voice: bool = False,
         generation: int | None = None,
+        confirmed_action: dict[str, Any] | None = None,
     ) -> None:
         """Phase 8+ semantic computer-use agent: Plan→Act→Observe→Verify.
 
@@ -1331,6 +1502,7 @@ class JarvisOrchestrator:
                 is_voice=is_voice,
                 session=session,
                 generation=generation,
+                confirmed_action=confirmed_action,
             ):
                 etype = agent_event.get("agent_event_type", "")
 

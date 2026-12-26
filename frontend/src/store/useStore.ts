@@ -92,6 +92,9 @@ export interface ComputerStateInfo {
   lastVerified: boolean | null
   lastResponse: string
   needsConfirm: boolean
+  confirmTool?: string | null
+  confirmParams?: Record<string, any> | null
+  confirmActionId?: string | null
   confirmationTimeoutSeconds?: number | null
   timeoutSeconds?: number | null
   dangerLevel?: 'high' | 'medium' | 'critical' | null
@@ -298,6 +301,9 @@ export const useStore = create<JarvisState>((set) => ({
     lastVerified: null,
     lastResponse: '',
     needsConfirm: false,
+    confirmTool: null,
+    confirmParams: null,
+    confirmActionId: null,
     stepResults: [],
     latencyMetrics: null,
   },
@@ -314,6 +320,9 @@ export const useStore = create<JarvisState>((set) => ({
       lastVerified: null,
       lastResponse: '',
       needsConfirm: false,
+      confirmTool: null,
+      confirmParams: null,
+      confirmActionId: null,
       confirmationTimeoutSeconds: null,
       timeoutSeconds: null,
       dangerLevel: null,

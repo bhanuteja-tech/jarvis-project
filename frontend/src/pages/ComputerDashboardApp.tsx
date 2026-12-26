@@ -20,6 +20,7 @@ export function ComputerDashboardApp() {
   const {
     messages,
     sendMessage,
+    sendConfirmation,
     sendResumeFile,
     connectionStatus,
     sessionId,
@@ -34,6 +35,10 @@ export function ComputerDashboardApp() {
   const handleSendMessage = useCallback((text: string) => {
     sendMessage(text)
   }, [sendMessage])
+
+  const handleSendConfirmation = useCallback((actionId: string, approved: boolean) => {
+    sendConfirmation(actionId, approved)
+  }, [sendConfirmation])
 
   return (
     <div className="h-screen w-screen jarvis-bg text-jarvis-light overflow-hidden flex flex-col relative">
@@ -56,7 +61,10 @@ export function ComputerDashboardApp() {
 
         {/* Right: Computer Control Page */}
         <div className="flex-1 min-w-0 lg:overflow-hidden border-t lg:border-t-0 lg:border-l border-jarvis-border/20">
-          <ComputerControlPage sendMessage={handleSendMessage} />
+          <ComputerControlPage
+            sendMessage={handleSendMessage}
+            sendConfirmation={handleSendConfirmation}
+          />
         </div>
       </div>
 

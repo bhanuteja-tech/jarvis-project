@@ -107,10 +107,20 @@ export function AICore() {
 
   const rawState = isVoiceActive
     ? voiceState.toLowerCase()
-    : computerState.isRunning && appMode === 'computer'
-      ? 'executing'
-      : storeState
-  const cfg = STATE_CONFIG[rawState] || STATE_CONFIG.idle
+    : computerState.needsConfirm && appMode === 'computer'
+      ? 'awaiting_approval'
+      : computerState.isRunning && appMode === 'computer'
+        ? 'executing'
+        : storeState
+  const cfg =
+    rawState === 'awaiting_approval'
+      ? {
+          label: 'Awaiting approval',
+          note: 'Review the action details and approve or decline before I run it.',
+          orb: 'thinking' as OrbMode,
+          pill: 'text-amber-300 bg-amber-500/10 border-amber-500/30',
+        }
+      : STATE_CONFIG[rawState] || STATE_CONFIG.idle
 
   const handleOrbClick = useCallback(() => {
     if (isVoiceActive) {

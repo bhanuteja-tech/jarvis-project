@@ -253,6 +253,11 @@ class LLMComputerAgent:
         recovery_attempts = 0
         last_error_context: str | None = None
         turn_actions: list[ActionRecord] = []
+        pending_confirmed_dispatch = (
+            confirmed_action
+            if isinstance(confirmed_action, dict) and confirmed_action.get("tool")
+            else None
+        )
 
         for iteration in range(max_iterations):
             if self._cancelled or task_gen != self.current_generation:
@@ -266,15 +271,35 @@ class LLMComputerAgent:
 
             current_task_obj.transition_to(TaskLifecycle.UNDERSTANDING)
 
-            # 1. UNDERSTAND & REASON: Query System 0 -> System 1 -> System 2
+            # 1. UNDERSTAND & REASON: Short-circuit directly to the user-confirmed action once,
+            # otherwise query System 0 -> System 1 -> System 2.
             trace.mark("routing_start")
-            decision, telemetry = await self._decide_next_action(
-                user_goal=user_request,
-                last_error=last_error_context,
-                turn_actions=turn_actions,
-                step_idx=iteration,
-                recovery_attempts=recovery_attempts,
-            )
+            if pending_confirmed_dispatch is not None:
+                c_tool = str(pending_confirmed_dispatch.get("tool") or "")
+                c_args = dict(pending_confirmed_dispatch.get("arguments") or {})
+                pending_confirmed_dispatch = None
+                decision = {
+                    "decision": "tool_call",
+                    "thought": f"Executing user-confirmed action: {c_tool}.",
+                    "tool": c_tool,
+                    "arguments": c_args,
+                }
+                telemetry = {
+                    "laya_decision": "user_confirmed",
+                    "laya_confidence": 1.0,
+                    "llm_tier": "SYSTEM_0_FAST",
+                    "llm_provider": "confirmation_interlock",
+                    "llm_model": "none",
+                    "route_reason": "Single-use human-approved action dispatch",
+                }
+            else:
+                decision, telemetry = await self._decide_next_action(
+                    user_goal=user_request,
+                    last_error=last_error_context,
+                    turn_actions=turn_actions,
+                    step_idx=iteration,
+                    recovery_attempts=recovery_attempts,
+                )
             trace.mark("routing_end")
 
             yield _make_agent_event(
@@ -437,6 +462,8 @@ class LLMComputerAgent:
                     "tool": tool_name,
                     "arguments": validation.arguments,
                     "prompt": validation.confirmation_prompt,
+                    "task_id": task_id,
+                    "step_id": f"step_{iteration + 1}",
                 }
                 yield _make_agent_event(
                     "waiting_for_user",
@@ -719,6 +746,49 @@ class LLMComputerAgent:
             )
 
             if not verification.verified:
+                err_code = str(harness_result.get("error") or "").lower()
+                err_msg = str(harness_result.get("message") or verification.reason or "").strip()
+                err_msg_lower = err_msg.lower()
+                non_retryable = (
+                    harness_result.get("success") is False
+                    and (
+                        err_code in {"not_found", "permission_denied", "invalid_path", "missing_directory"}
+                        or any(
+                            phrase in err_msg_lower
+                            for phrase in (
+                                "does not exist",
+                                "not found",
+                                "no such file",
+                                "cannot find",
+                                "permission denied",
+                                "access denied",
+                                "invalid path",
+                                "is not a directory",
+                            )
+                        )
+                    )
+                )
+                if non_retryable:
+                    current_task_obj.transition_to(TaskLifecycle.FAILED)
+                    msg = err_msg or verification.reason or "That resource could not be accessed."
+                    self.conversation_history.append({"role": "assistant", "content": msg})
+                    trace.mark("response_end")
+                    yield _make_agent_event(
+                        "response",
+                        task_id=task_id,
+                        generation=task_gen,
+                        text=msg,
+                        verified=False,
+                        latency=trace.metrics.to_dict(),
+                    )
+                    yield _make_agent_event(
+                        "task_failed",
+                        task_id=task_id,
+                        generation=task_gen,
+                        reason=msg,
+                    )
+                    return
+
                 recovery_attempts += 1
                 current_task_obj.transition_to(TaskLifecycle.RECOVERING)
                 last_error_context = (
@@ -2316,16 +2386,61 @@ class LLMComputerAgent:
                 "arguments": {"application": "WhatsApp"},
             }
 
-        m_msg = re.search(r"send\s+(.+?)\s+to\s+([a-zA-Z0-9_-]+)", g)
+        # Structured messaging commands:
+        #   "send message to Alice saying hi"
+        #   "send a whatsapp message to Alice saying hi"
+        #   "text Alice saying hi"
+        #   "send hi to Alice"
+        m_msg_saying = re.search(
+            r"send\s+(?:a\s+)?(?:(?:whatsapp|sms|text)\s+)?message\s+to\s+([a-zA-Z0-9_.\s-]+?)\s+(?:saying|that|with|:)\s+(.+)$",
+            clean_goal,
+            re.IGNORECASE,
+        )
+        if not m_msg_saying:
+            m_msg_saying = re.search(
+                r"\btext\s+([a-zA-Z0-9_.\s-]+?)\s+(?:saying|that|:)\s+(.+)$",
+                clean_goal,
+                re.IGNORECASE,
+            )
+        if m_msg_saying:
+            recipient = m_msg_saying.group(1).strip()
+            msg_text = m_msg_saying.group(2).strip().strip("'\"")
+            if recipient and msg_text:
+                return {
+                    "decision": "tool_call",
+                    "thought": f"Preparing message '{msg_text}' for {recipient} on WhatsApp.",
+                    "tool": "prepare_message",
+                    "arguments": {
+                        "recipient": recipient,
+                        "message": msg_text,
+                        "platform": "whatsapp",
+                    },
+                }
+
+        m_msg = re.search(r"send\s+(.+?)\s+to\s+([a-zA-Z0-9_-]+)(?:\s|$)", clean_goal, re.IGNORECASE)
         if m_msg:
             msg_text = m_msg.group(1).replace("'", "").replace('"', "").strip()
             recipient = m_msg.group(2).strip()
-            return {
-                "decision": "tool_call",
-                "thought": f"Sending '{msg_text}' to {recipient} on WhatsApp.",
-                "tool": "send_message",
-                "arguments": {"recipient": recipient, "message": msg_text, "platform": "whatsapp"},
-            }
+            if msg_text.lower() not in {
+                "message",
+                "a message",
+                "the message",
+                "whatsapp message",
+                "text",
+                "a text",
+                "email",
+                "an email",
+            }:
+                return {
+                    "decision": "tool_call",
+                    "thought": f"Preparing message '{msg_text}' for {recipient} on WhatsApp.",
+                    "tool": "prepare_message",
+                    "arguments": {
+                        "recipient": recipient,
+                        "message": msg_text,
+                        "platform": "whatsapp",
+                    },
+                }
 
         if "find my resume" in g or "find resume" in g:
             return {
