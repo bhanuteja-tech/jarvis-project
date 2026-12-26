@@ -302,7 +302,9 @@ class ApplicationResolver:
                 confidence=0.90,
             )
 
-        # 6. Fallback: executable name for system launch if registered
+        # 6. Fallback: executable name not verified on disk yet (lower honest confidence).
+        # Installed matches (KNOWN_PATH / PATH / START_MENU / REGISTRY) carry 0.92-0.98;
+        # URI protocols carry 0.90; unverified catalog fallback remains 0.80.
         exes = spec.get("executables", [])
         primary_exe = exes[0] if exes else f"{canonical}.exe"
         return ResolvedApplication(

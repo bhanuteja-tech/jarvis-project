@@ -13,6 +13,7 @@ from app.config.settings import Settings
 from app.db.models import (
     PipelineRunORM,
     ResumeArtifactORM,
+    RevokedTokenORM,
     SavedJobORM,
     UserLlmPreferenceORM,
     UserORM,
@@ -43,6 +44,7 @@ def phase13_db():
         ResumeArtifactORM.__table__,
         PipelineRunORM.__table__,
         UserLlmPreferenceORM.__table__,
+        RevokedTokenORM.__table__,
     ]
     for tbl in tables:
         tbl.create(bind=engine)
@@ -205,6 +207,60 @@ class TestGdprAndMultitenantCascade:
         assert phase13_db.scalars(select(ResumeArtifactORM)).all() == []
         assert phase13_db.scalars(select(PipelineRunORM)).all() == []
         assert phase13_db.scalars(select(UserLlmPreferenceORM)).all() == []
+
+    def test_adversarial_two_user_export_and_delete_isolation(
+        self, p13_client: TestClient, phase13_db
+    ) -> None:
+        reg_a = p13_client.post(
+            "/api/auth/register",
+            json={"email": "alice_adv@example.com", "password": "Password123!"},
+        )
+        reg_b = p13_client.post(
+            "/api/auth/register",
+            json={"email": "bob_adv@example.com", "password": "Password123!"},
+        )
+        tok_a = reg_a.json()["access_token"]
+        tok_b = reg_b.json()["access_token"]
+        alice = phase13_db.scalar(select(UserORM).where(UserORM.email == "alice_adv@example.com"))
+        bob = phase13_db.scalar(select(UserORM).where(UserORM.email == "bob_adv@example.com"))
+
+        phase13_db.add(
+            SavedJobORM(user_id=alice.id, job_key="secret:alice", title="Alice Role", status="saved")
+        )
+        phase13_db.add(
+            SavedJobORM(user_id=bob.id, job_key="secret:bob", title="Bob Role", status="applied")
+        )
+        phase13_db.commit()
+
+        # Alice sees ONLY Alice's data (even if attempting to pass Bob's user_id query param).
+        exp_a = p13_client.get(
+            f"/api/auth/me/export?user_id={bob.id}",
+            headers={"Authorization": f"Bearer {tok_a}"},
+        )
+        assert exp_a.status_code == 200
+        assert [j["job_key"] for j in exp_a.json()["saved_jobs"]] == ["secret:alice"]
+
+        # Deleting Alice leaves Bob completely intact.
+        assert (
+            p13_client.delete("/api/auth/me", headers={"Authorization": f"Bearer {tok_a}"}).status_code
+            == 200
+        )
+        exp_b = p13_client.get(
+            "/api/auth/me/export",
+            headers={"Authorization": f"Bearer {tok_b}"},
+        )
+        assert exp_b.status_code == 200
+        assert [j["job_key"] for j in exp_b.json()["saved_jobs"]] == ["secret:bob"]
+
+    def test_durable_db_revocation_survives_new_store_instance(
+        self, p13_client: TestClient, phase13_db
+    ) -> None:
+        store_worker_a = TokenRevocationStore()
+        store_worker_b = TokenRevocationStore()
+        assert store_worker_a.claim_once("shared-jti-1", ttl_seconds=120, db=phase13_db) is True
+        # Second worker with empty local memory STILL sees it revoked via DB.
+        assert store_worker_b.is_revoked("shared-jti-1", db=phase13_db) is True
+        assert store_worker_b.claim_once("shared-jti-1", ttl_seconds=120, db=phase13_db) is False
 
 
 class TestRateLimiterAndMetrics:

@@ -23,7 +23,7 @@ from app.auth.security import (
     verify_password,
 )
 from app.config.settings import Settings
-from app.db.models import UserORM
+from app.db.models import RevokedTokenORM, UserORM
 from app.db.session import get_db
 from app.main import create_app
 
@@ -48,12 +48,14 @@ def in_memory_db():
         poolclass=StaticPool,
     )
     UserORM.__table__.create(bind=engine)
+    RevokedTokenORM.__table__.create(bind=engine)
     TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     db = TestingSessionLocal()
     try:
         yield db
     finally:
         db.close()
+        RevokedTokenORM.__table__.drop(bind=engine)
         UserORM.__table__.drop(bind=engine)
 
 

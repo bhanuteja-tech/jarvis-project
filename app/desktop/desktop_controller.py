@@ -30,68 +30,102 @@ def get_actual_desktop_path() -> Path:
     return Path.home()
 
 
-def resolve_folder_path(target: str, parent: str | None = None) -> Path | None:
-    """Resolve human folder name (e.g. 'downloads', 'documents', 'desktop', 'music') to a Path."""
-    cleaned = target.strip().lower()
-    # Strip common suffixes like "folder" or "directory"
-    import re
-    cleaned = re.sub(r"\b(?:folder|directory)\b", "", cleaned).strip()
+def _find_child_dir_case_insensitive(base: Path, name: str) -> Path | None:
+    """Safely find an immediate child directory matching ``name`` case-insensitively."""
+    if not name or name in {".", ".."} or "/" in name or "\\" in name:
+        return None
+    if not base.is_dir():
+        return None
+    base_resolved = base.resolve()
+    for candidate_name in (name, name.capitalize(), name.title(), name.lower()):
+        cand = base / candidate_name
+        if cand.is_dir():
+            resolved = cand.resolve()
+            if resolved.parent == base_resolved:
+                return resolved
+    target_low = name.lower()
+    try:
+        for entry in base.iterdir():
+            if entry.is_dir() and entry.name.lower() == target_low:
+                resolved = entry.resolve()
+                if resolved.parent == base_resolved:
+                    return resolved
+    except (PermissionError, OSError):
+        return None
+    return None
 
+
+def resolve_folder_path(target: str, parent: str | None = None) -> Path | None:
+    """Resolve human folder name (e.g. 'downloads', 'documents', 'desktop', 'music') to a Path.
+
+    Rejects path traversal sequences (``..``) in relative names and preserves
+    explicit ``parent`` constraints rather than falling back to unrelated dirs.
+    """
+    import re
+
+    raw_target = (target or "").strip()
+    if not raw_target:
+        return None
+
+    cleaned = raw_target.lower()
+    cleaned = re.sub(r"\b(?:folder|directory)\b", "", cleaned).strip()
+    if not cleaned:
+        return None
+
+    home = Path.home()
     desktop_path = get_actual_desktop_path()
 
-    # If parent is explicitly Desktop or target is "desktop/child"
-    if "/" in cleaned or "\\" in cleaned:
-        parts = re.split(r"[/\\]", cleaned)
-        parent_name = parts[0].strip()
-        child_name = parts[1].strip()
-        if parent_name == "desktop":
-            cand = desktop_path / child_name
-            if cand.is_dir():
-                return cand.resolve()
+    # Reject explicit traversal segments on relative/named targets.
+    if ".." in re.split(r"[/\\]", cleaned):
+        return None
 
-    if parent and parent.lower() == "desktop":
-        cand = desktop_path / cleaned.capitalize()
-        if cand.is_dir():
-            return cand.resolve()
-        cand_lower = desktop_path / cleaned
-        if cand_lower.is_dir():
-            return cand_lower.resolve()
+    # Explicit parent constraint (e.g., target="Music", parent="Desktop").
+    if parent:
+        parent_clean = re.sub(r"\b(?:folder|directory)\b", "", parent.strip().lower()).strip()
+        if ".." in re.split(r"[/\\]", parent_clean):
+            return None
+        if parent_clean in {"desktop", "the desktop", "my desktop"}:
+            return _find_child_dir_case_insensitive(desktop_path, cleaned)
+        parent_dir = resolve_folder_path(parent_clean)
+        if not parent_dir:
+            return None
+        return _find_child_dir_case_insensitive(parent_dir, cleaned)
+
+    # Relative "parent/child" syntax (e.g., "desktop/music").
+    if "/" in cleaned or "\\" in cleaned:
+        parts = [p.strip() for p in re.split(r"[/\\]", cleaned) if p.strip()]
+        if len(parts) == 2 and parts[0] in {"desktop", "the desktop", "my desktop"}:
+            return _find_child_dir_case_insensitive(desktop_path, parts[1])
 
     if cleaned in {"desktop", "the desktop", "my desktop"}:
-        return desktop_path
+        return desktop_path.resolve() if desktop_path.is_dir() else None
     if cleaned in {"downloads", "the downloads", "my downloads"}:
-        p = Path.home() / "Downloads"
-        return p if p.is_dir() else None
+        return _find_child_dir_case_insensitive(home, "Downloads")
     if cleaned in {"documents", "the documents", "my documents"}:
-        p = Path.home() / "Documents"
-        return p if p.is_dir() else None
+        return _find_child_dir_case_insensitive(home, "Documents")
     if cleaned in {"music", "my music"}:
-        # Check Desktop/Music first, then user Music folder
-        desk_music = desktop_path / "Music"
-        if desk_music.is_dir():
-            return desk_music.resolve()
-        p = Path.home() / "Music"
-        return p if p.is_dir() else None
+        # Check Desktop/Music first, then user Music folder.
+        desk_music = _find_child_dir_case_insensitive(desktop_path, "Music")
+        if desk_music is not None:
+            return desk_music
+        return _find_child_dir_case_insensitive(home, "Music")
     if cleaned in {"videos", "my videos"}:
-        p = Path.home() / "Videos"
-        return p if p.is_dir() else None
+        return _find_child_dir_case_insensitive(home, "Videos")
     if cleaned in {"pictures", "my pictures"}:
-        p = Path.home() / "Pictures"
-        return p if p.is_dir() else None
+        return _find_child_dir_case_insensitive(home, "Pictures")
 
-    # Check under Desktop
-    desk_child = desktop_path / cleaned.capitalize()
-    if desk_child.is_dir():
-        return desk_child.resolve()
+    # Check immediate child under Desktop, then under user home.
+    desk_child = _find_child_dir_case_insensitive(desktop_path, cleaned)
+    if desk_child is not None:
+        return desk_child
 
-    # Check under user home
-    home_child = Path.home() / cleaned.capitalize()
-    if home_child.is_dir():
-        return home_child.resolve()
+    home_child = _find_child_dir_case_insensitive(home, cleaned)
+    if home_child is not None:
+        return home_child
 
-    # Try direct path
-    cand = Path(target)
-    if cand.is_dir():
+    # Try explicit direct absolute path.
+    cand = Path(raw_target)
+    if cand.is_absolute() and cand.is_dir():
         return cand.resolve()
     return None
 

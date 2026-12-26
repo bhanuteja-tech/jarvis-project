@@ -1,9 +1,13 @@
-"""phase 13 multi-tenant persistence tables
+"""phase 13 multi-tenant persistence and durable token revocation tables
 
-Revision ID: 0004
+Revision ID: 0005
 Revises: 0003
 Create Date: 2026-12-26
 
+NOTE: Revision ``0004`` is intentionally reserved for ``0004_agent_devices.py``
+on the ``fix/computer-confirmation-fail-closed`` branch so both branches carry
+unique revision IDs with no collision. When that branch is merged, add a merge
+revision ``0006`` with ``down_revision = ("0004", "0005")``.
 """
 
 from __future__ import annotations
@@ -13,7 +17,7 @@ from sqlalchemy.dialects import postgresql
 
 from alembic import op
 
-revision = "0004"
+revision = "0005"
 down_revision = "0003"
 branch_labels = None
 depends_on = None
@@ -147,11 +151,27 @@ def upgrade() -> None:
     )
     op.create_index("ix_user_llm_preferences_user_id", "user_llm_preferences", ["user_id"])
 
+    op.create_table(
+        "revoked_tokens",
+        sa.Column("jti", sa.String(length=64), nullable=False),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column(
+            "revoked_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.PrimaryKeyConstraint("jti"),
+    )
+    op.create_index("ix_revoked_tokens_expires_at", "revoked_tokens", ["expires_at"])
+
     op.create_index("ix_jobs_company_title", "jobs", ["company", "title"])
 
 
 def downgrade() -> None:
     op.drop_index("ix_jobs_company_title", table_name="jobs")
+    op.drop_index("ix_revoked_tokens_expires_at", table_name="revoked_tokens")
+    op.drop_table("revoked_tokens")
     op.drop_index("ix_user_llm_preferences_user_id", table_name="user_llm_preferences")
     op.drop_table("user_llm_preferences")
     op.drop_index("ix_pipeline_runs_user_created", table_name="pipeline_runs")

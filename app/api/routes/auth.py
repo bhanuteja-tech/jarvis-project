@@ -188,7 +188,8 @@ async def refresh_token_endpoint(
             detail="Invalid refresh token",
         ) from exc
 
-    if revocation_store.is_revoked(claims.jti):
+    # Fast-reject already-revoked tokens, then atomically claim on rotation.
+    if revocation_store.is_revoked(claims.jti, db=db):
         _clear_refresh_cookie(response)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -209,9 +210,14 @@ async def refresh_token_endpoint(
             detail="User not found or inactive",
         )
 
-    # Rotate: revoke the presented refresh token until its natural expiry.
+    # Atomic single-use claim prevents concurrent refresh races across workers.
     ttl = max(1, int((claims.exp or 0) - time.time()))
-    revocation_store.revoke(claims.jti, ttl_seconds=ttl)
+    if not revocation_store.claim_once(claims.jti, ttl_seconds=ttl, db=db):
+        _clear_refresh_cookie(response)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has been revoked",
+        )
 
     new_access = create_access_token(str(user.id), user.email, settings=settings)
     new_refresh = create_refresh_token(str(user.id), user.email, settings=settings)
@@ -229,9 +235,10 @@ async def refresh_token_endpoint(
 async def logout_user(
     request: Request,
     response: Response,
+    db: Annotated[DBSession, Depends(get_db)],
     refresh_token: Annotated[str | None, Query()] = None,
 ) -> dict[str, bool]:
-    """Revoke the presented refresh token (if any) and clear the HttpOnly cookie."""
+    """Revoke the presented refresh token durably and clear the HttpOnly cookie."""
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001
@@ -244,7 +251,7 @@ async def logout_user(
         try:
             claims = decode_token(token_value, expected_type="refresh", settings=settings)
             ttl = max(1, int((claims.exp or 0) - time.time()))
-            revocation_store.revoke(claims.jti, ttl_seconds=ttl)
+            revocation_store.revoke(claims.jti, ttl_seconds=ttl, db=db)
             revoked = True
         except (ExpiredTokenError, InvalidTokenError):
             pass

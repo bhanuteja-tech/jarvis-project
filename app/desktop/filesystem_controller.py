@@ -306,11 +306,42 @@ class FileSystemController:
         parent: str | None = None,
     ) -> dict[str, Any]:
         """Count actual folders or files in target directory with zero hallucination."""
-        from app.desktop.desktop_controller import get_actual_desktop_path, resolve_folder_path
+        from app.desktop.desktop_controller import resolve_folder_path
 
-        target_dir = resolve_folder_path(directory or "", parent=parent) if directory else Path(self.state.current_directory)
-        if not target_dir or not target_dir.is_dir():
-            target_dir = get_actual_desktop_path()
+        requested = (directory or "").strip()
+        if requested:
+            target_dir = resolve_folder_path(requested, parent=parent)
+            if not target_dir or not target_dir.is_dir():
+                display_target = f"{parent}/{requested}" if parent else requested
+                return {
+                    "success": False,
+                    "action": "count_directory_items",
+                    "requested_directory": requested,
+                    "directory": None,
+                    "dir_name": None,
+                    "item_type": item_type,
+                    "count": 0,
+                    "error": f"Folder '{display_target}' could not be found.",
+                    "message": (
+                        f"I couldn't inspect the {display_target} folder because it "
+                        "does not exist on this system."
+                    ),
+                }
+        else:
+            current = getattr(self.state, "current_directory", None)
+            target_dir = Path(current) if current else None
+            if not target_dir or not target_dir.is_dir():
+                return {
+                    "success": False,
+                    "action": "count_directory_items",
+                    "requested_directory": None,
+                    "directory": None,
+                    "dir_name": None,
+                    "item_type": item_type,
+                    "count": 0,
+                    "error": "No valid active directory is set.",
+                    "message": "I couldn't determine which folder to inspect.",
+                }
 
         folders: list[str] = []
         files: list[str] = []

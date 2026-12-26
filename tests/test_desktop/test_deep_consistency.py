@@ -328,11 +328,34 @@ def test_scenario_12_filesystem_search_routing(extractor, planner, clean_state):
 # ---------------------------------------------------------------------------
 # Scenario 13: Relative Folder Path Resolution
 # ---------------------------------------------------------------------------
-def test_scenario_13_relative_folder_path_resolution():
-    """Relative paths like Desktop/Music must resolve properly."""
+def test_scenario_13_relative_folder_path_resolution(tmp_path, monkeypatch):
+    """Relative paths like Desktop/Music must resolve deterministically across OSes."""
+    desktop_music = tmp_path / "Desktop" / "Music"
+    desktop_music.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+
     dc = DesktopController()
     p = dc.resolve_folder_path("Music", parent="Desktop")
-    assert "Desktop" in str(p) or "Music" in str(p)
+    assert p is not None
+    assert p == desktop_music.resolve()
+
+    # Case-insensitive matching works on Linux/POSIX too.
+    p_lower = dc.resolve_folder_path("music", parent="desktop")
+    assert p_lower == desktop_music.resolve()
+
+    # Traversal attempts must be rejected.
+    assert dc.resolve_folder_path("../etc", parent="Desktop") is None
+    assert dc.resolve_folder_path("nonexistent_dir_xyz", parent="Desktop") is None
+
+
+def test_scenario_13b_onedrive_desktop_resolution(tmp_path, monkeypatch):
+    """OneDrive/Desktop/Music takes precedence when OneDrive Desktop exists."""
+    onedrive_music = tmp_path / "OneDrive" / "Desktop" / "Music"
+    onedrive_music.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+
+    dc = DesktopController()
+    assert dc.resolve_folder_path("Music", parent="Desktop") == onedrive_music.resolve()
 
 
 # ---------------------------------------------------------------------------
@@ -358,11 +381,19 @@ async def test_scenario_14_structured_debug_telemetry(clean_state):
 # Scenario 15: File Counting & Voice Generation Reliability
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_scenario_15_file_counting_and_generation_reliability(clean_state):
+async def test_scenario_15_file_counting_and_generation_reliability(
+    clean_state, tmp_path, monkeypatch
+):
     """'how many files are available in music' must plan count_directory_items with item_type=file,
     preserve incoming voice generation, format human speech, and verify cleanly.
     """
     from app.agent.task_manager import default_task_manager
+
+    music_dir = tmp_path / "Music"
+    music_dir.mkdir()
+    (music_dir / "track1.mp3").write_bytes(b"a")
+    (music_dir / "track2.mp3").write_bytes(b"b")
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
 
     # 1. Extractor matches 'available in'
     extractor = ComputerIntentExtractor()
@@ -390,8 +421,27 @@ async def test_scenario_15_file_counting_and_generation_reliability(clean_state)
     response_events = [e for e in events if e.get("agent_event_type") == "response"]
     assert len(response_events) == 1
     resp = response_events[0]
-    assert "files present in the Music folder" in resp.get("text", "")
+    assert "2 files present in the Music folder" in resp.get("text", "")
     assert resp.get("verified") is True
 
     # Generation 1 must remain valid in task manager (never prematurely invalidated)
     assert default_task_manager.is_generation_valid(voice_gen) is True
+
+
+@pytest.mark.asyncio
+async def test_scenario_15b_missing_music_folder_never_falsely_reports_home(
+    clean_state, tmp_path, monkeypatch
+):
+    """When Music does not exist, agent must fail truthfully instead of counting home/runner."""
+    runner_home = tmp_path / "runner"
+    runner_home.mkdir()
+    (runner_home / "decoy.txt").write_text("do not count me", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: runner_home))
+
+    agent = ComputerAgent(state=clean_state)
+    events = [ev async for ev in agent.run("how many files are available in music")]
+    response_events = [e for e in events if e.get("agent_event_type") == "response"]
+    assert len(response_events) == 1
+    resp = response_events[0]
+    assert resp.get("verified") is False
+    assert "runner" not in resp.get("text", "").lower()

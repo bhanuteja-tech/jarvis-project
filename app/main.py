@@ -27,6 +27,7 @@ from app.api.routes.health import router as health_router
 from app.api.routes.jarvis import router as jarvis_router
 from app.api.routes.llm import router as llm_router
 from app.api.routes.voice import router as voice_router
+from app.auth.revocation import revocation_store
 from app.config.settings import Settings, get_settings
 from app.db.session import create_db_engine, create_session_factory
 from app.logging_setup import configure_logging
@@ -56,6 +57,24 @@ class SPAStaticFiles(StaticFiles):
             raise
 
 
+def _build_redis_client(redis_url: str):
+    """Best-effort shared Redis client for multi-worker rate limiting & revocation."""
+    if not redis_url or not redis_url.strip():
+        return None
+    try:
+        import redis
+
+        return redis.from_url(
+            redis_url,
+            decode_responses=True,
+            socket_timeout=1.0,
+            socket_connect_timeout=1.0,
+        )
+    except Exception as exc:  # noqa: BLE001 - fall back to DB / memory
+        logger.warning("Redis client unavailable (%s)", type(exc).__name__)
+        return None
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     resolved = settings or get_settings()
     resolved.validate_production_safety()
@@ -63,7 +82,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     engine = create_db_engine(resolved.database_url)
     session_factory = create_session_factory(engine)
-    rate_limiter = RateLimiter()
+    redis_client = _build_redis_client(resolved.redis_url) if resolved.environment == "production" else None
+    rate_limiter = RateLimiter(redis_client=redis_client)
+    if redis_client is not None:
+        revocation_store.attach_redis(redis_client)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):

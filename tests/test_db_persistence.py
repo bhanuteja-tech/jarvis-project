@@ -57,12 +57,15 @@ def db_engine():
             connection.execute(sa.text("SELECT 1"))
     except Exception as exc:
         engine.dispose()
-        pytest.skip(
+        msg = (
             "PostgreSQL unavailable at "
             f"{_safe_url(url)} ({type(exc).__name__}): "
             "database persistence tests SKIPPED - start PostgreSQL or set "
             "JARVIS_TEST_DATABASE_URL to run them"
         )
+        if os.environ.get("JARVIS_REQUIRE_POSTGRES_TESTS") == "1":
+            pytest.fail(msg)
+        pytest.skip(msg)
 
     # Create tables only when missing (checkfirst). We deliberately never
     # drop_all here: against a migrated database that would destroy the

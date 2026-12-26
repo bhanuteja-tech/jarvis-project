@@ -315,7 +315,7 @@ def test_benchmark_test_10_to_12_whatsapp_confirmation_and_career_isolation(benc
     metrics.record_scenario(True, True, True)
 
 
-def test_benchmark_zero_false_success_rate(benchmark_env):
+def test_benchmark_zero_false_success_rate(benchmark_env, monkeypatch):
     """Test that when window verification fails, FALSE SUCCESS RATE remains strictly 0.0%."""
     env = benchmark_env
     win_ctrl = env["win_ctrl"]
@@ -323,13 +323,29 @@ def test_benchmark_zero_false_success_rate(benchmark_env):
     router = env["router"]
     metrics = env["metrics"]
 
-    # Simulate Edge failure (process launched, but window NEVER appears or verifies)
+    # Simulate Edge process launch succeeding without invoking the host OS,
+    # while the application window NEVER appears or verifies.
+    launched: list[list[str]] = []
+
+    def _fake_popen(cmd, *args, **kwargs):
+        launched.append(list(cmd))
+        return MagicMock(pid=9999)
+
+    monkeypatch.setattr("app.desktop.app_controller.subprocess.Popen", _fake_popen)
+    # Deterministic clock so the 4.5s verification poll exits quickly without sleeping.
+    clock_ticks = iter([0.0, 0.1, 5.0])
+    monkeypatch.setattr(
+        "app.desktop.app_controller.time.perf_counter", lambda: next(clock_ticks, 5.0)
+    )
+    monkeypatch.setattr("app.desktop.app_controller.time.sleep", lambda _s: None)
+
     win_ctrl.find_window.return_value = None
     win_ctrl.is_window_active.return_value = False
 
     route = router.route("Open Microsoft Edge.")
     res = harness.execute_command(route.intent, route.params)
 
+    assert len(launched) == 1
     # Must fail truthfully! NEVER claim success!
     assert res.success is False
     assert "could not be verified" in res.message.lower()

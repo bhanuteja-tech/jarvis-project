@@ -360,13 +360,21 @@ class AgentHarness:
                 target, parent=parent, item_type=item_type
             )
             if isinstance(fs_res, dict):
+                ok = bool(fs_res.get("success", True))
                 count_val = fs_res.get("count", 0)
-                msg = fs_res.get("message") or f"There are {count_val} {item_type}s in {target}."
+                msg = (
+                    fs_res.get("message")
+                    or fs_res.get("error")
+                    or f"There are {count_val} {item_type}s in {target}."
+                )
                 details_data = {
+                    "success": ok,
                     "count": count_val,
                     "target": target,
                     "parent": parent,
                     "item_type": item_type,
+                    "directory": fs_res.get("directory"),
+                    "dir_name": fs_res.get("dir_name"),
                     "folder_count": fs_res.get("folder_count", 0),
                     "file_count": fs_res.get("file_count", 0),
                     "folders": fs_res.get("folders", []),
@@ -374,9 +382,11 @@ class AgentHarness:
                     "computer_state": self.state.to_dict(),
                 }
             else:
+                ok = True
                 count_val = int(fs_res)
                 msg = f"There are {count_val} {item_type}s in {target}."
                 details_data = {
+                    "success": True,
                     "count": count_val,
                     "target": target,
                     "parent": parent,
@@ -384,7 +394,7 @@ class AgentHarness:
                     "computer_state": self.state.to_dict(),
                 }
             return HarnessResult(
-                success=True,
+                success=ok,
                 message=msg,
                 action="count_directory_items",
                 details=details_data,

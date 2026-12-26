@@ -21,6 +21,7 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from app.agent.task_manager import TaskLifecycle
@@ -617,6 +618,62 @@ class ComputerExecutor:
             if step.tool in ("count_directory_items", "count_items"):
                 details = harness_result.get("details") or {}
                 raw_count = details.get("count", 0)
+                inner = raw_count if isinstance(raw_count, dict) else details
+                expected_target = str(step.params.get("target") or "desktop").strip()
+                inner_ok = inner.get("success") if isinstance(inner, dict) else None
+                inspected_dir = (
+                    (inner.get("directory") if isinstance(inner, dict) else None)
+                    or details.get("directory")
+                    or ""
+                )
+                inspected_name = str(
+                    (inner.get("dir_name") if isinstance(inner, dict) else None)
+                    or details.get("dir_name")
+                    or (Path(str(inspected_dir)).name if inspected_dir else "")
+                ).strip()
+                if (
+                    not harness_result.get("success")
+                    or inner_ok is False
+                    or not inspected_name
+                ):
+                    return VerificationResult(
+                        success=False,
+                        confidence=0.0,
+                        reason=str(
+                            (inner.get("message") if isinstance(inner, dict) else None)
+                            or harness_result.get("message")
+                            or f"Requested directory '{expected_target}' could not be inspected."
+                        ),
+                        details={
+                            "expected_target": expected_target,
+                            "inspected_dir": inspected_name or None,
+                        },
+                        task_id=task_id,
+                        generation=generation,
+                        expected=f"count items in {expected_target}",
+                        observed="directory_not_found",
+                        evidence={"expected_target": expected_target, "details": details},
+                    )
+                if expected_target.lower() not in inspected_name.lower() and (
+                    Path(expected_target).name.lower() != inspected_name.lower()
+                ):
+                    return VerificationResult(
+                        success=False,
+                        confidence=0.0,
+                        reason=(
+                            f"Inspected directory '{inspected_name}' does not match "
+                            f"requested target '{expected_target}'."
+                        ),
+                        details={
+                            "expected_target": expected_target,
+                            "inspected_dir": inspected_name,
+                        },
+                        task_id=task_id,
+                        generation=generation,
+                        expected=f"count items in {expected_target}",
+                        observed=inspected_name,
+                        evidence={"expected_target": expected_target, "inspected_dir": inspected_name},
+                    )
                 if isinstance(raw_count, dict):
                     raw_count = raw_count.get("count", 0)
                 try:
@@ -624,7 +681,7 @@ class ComputerExecutor:
                 except (ValueError, TypeError):
                     count_val = 0
                 return self._verifier.verify_item_count(
-                    expected_target=step.params.get("target", "desktop"),
+                    expected_target=expected_target,
                     count=count_val,
                     observation=observation,
                     task_id=task_id,
