@@ -929,6 +929,23 @@ COMPUTER_TOOL_DEFINITIONS: list[ComputerToolDefinition] = [
         side_effect_level=SideEffectLevel.READ_ONLY,
         verification_strategy="tool_success",
     ),
+    # -----------------------------------------------------------------------
+    # Phase C: Fast In-Memory Screen Perception & Differential Verification
+    # -----------------------------------------------------------------------
+    ComputerToolDefinition(
+        name="capture_screen_frame",
+        description="Capture an in-memory JPEG screen frame with frame-diff metadata and sensitive-window protection (never writes to disk).",
+        parameters={
+            "monitor_index": {"type": "integer", "description": "Target monitor index (0-based)."},
+            "max_width": {"type": "integer", "description": "Maximum output width in pixels (default 1280)."},
+            "quality": {"type": "integer", "description": "JPEG quality (30..95)."},
+            "include_som": {"type": "boolean", "description": "Draw numbered Set-of-Mark boxes from UIA snapshot."},
+        },
+        required_parameters=[],
+        risk_level="low",
+        side_effect_level=SideEffectLevel.READ_ONLY,
+        verification_strategy="tool_success",
+    ),
 ]
 
 COMPUTER_TOOLS_BY_NAME: dict[str, ComputerToolDefinition] = {

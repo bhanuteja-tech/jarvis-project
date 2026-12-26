@@ -1278,6 +1278,14 @@ class LLMComputerAgent:
                 "arguments": args_ui,
             }
 
+        if g in {"capture screen", "take a screenshot", "capture frame", "screen snapshot"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Capturing an in-memory screen frame with sensitive-window protection.",
+                "tool": "capture_screen_frame",
+                "arguments": {"include_som": True},
+            }
+
         m_click_id = re.match(r"click\s+(?:element\s+)?#?(\d+)$", g)
         if m_click_id:
             eid = int(m_click_id.group(1))
@@ -2127,6 +2135,7 @@ class LLMComputerAgent:
             "type_into_element",
             "set_toggle",
             "read_ui_text",
+            "capture_screen_frame",
         }:
             msg = str(last_act.result.get("message") or f"{last_act.tool} completed.")
             if last_act.tool == "list_windows":
@@ -3133,6 +3142,27 @@ class LLMComputerAgent:
                 element_id=int(eid) if eid is not None else None,
                 name=arguments.get("name"),
             )
+
+        # Phase C: Fast in-memory frame capture with diffing & sensitive-window guard.
+        if tool_name == "capture_screen_frame":
+            from app.desktop.accessibility import default_accessibility_provider
+            from app.desktop.screen_observer import default_screen_observer
+
+            som_elems = None
+            if arguments.get("include_som"):
+                som_elems = [
+                    e.to_dict() for e in default_accessibility_provider._last_elements.values()
+                ] or None
+            res = default_screen_observer.capture_frame_in_memory(
+                monitor_index=int(arguments.get("monitor_index", 0)),
+                max_width=int(arguments.get("max_width", 1280)),
+                quality=int(arguments.get("quality", 72)),
+                som_elements=som_elems,
+                current_url=self.state.current_url,
+            )
+            # Strip raw bytes object before JSON-serializing tool result over WS.
+            res.pop("frame", None)
+            return res
 
         return {
             "success": False,
