@@ -1,28 +1,98 @@
-import { useEffect, useState, useMemo } from 'react'
-import { motion } from 'framer-motion'
-import { Activity, CheckCircle2, Mic, Terminal } from 'lucide-react'
+import { useEffect, useState, useCallback } from 'react'
+import { Mic, MicOff, ShieldCheck, Square } from 'lucide-react'
 import { useStore } from '../store/useStore'
 import { continuousVoiceController, VoiceSessionState } from '../utils/ContinuousVoiceController'
+import { NeuralOrb, type OrbMode } from './NeuralOrb'
 
-const STATE_MAPPINGS: Record<string, { label: string; mode: 'idle' | 'active' | 'warning' | 'verified' | 'error'; note: string }> = {
-  idle: { label: 'Standby', mode: 'idle', note: 'Awaiting voice or keyboard instruction' },
-  listening: { label: 'Listening', mode: 'active', note: 'Acoustic input active — speak freely' },
-  transcribing: { label: 'Processing audio', mode: 'active', note: 'Interpreting speech phonemes' },
-  routing: { label: 'Planning steps', mode: 'active', note: 'Mapping goal to OS commands' },
-  executing: { label: 'Executing action', mode: 'warning', note: 'Dispatched to local agent on your machine' },
-  observing: { label: 'Observing screen', mode: 'active', note: 'Grounding state against visible window titles' },
-  thinking: { label: 'Evaluating state', mode: 'active', note: 'Validating safety boundaries' },
-  searching: { label: 'Querying filesystem', mode: 'active', note: 'Searching local directory tree' },
-  analyzing: { label: 'Verifying outcome', mode: 'active', note: 'Checking post-execution evidence' },
-  speaking: { label: 'Responding', mode: 'verified', note: 'Streaming audio feedback' },
-  interrupted: { label: 'Interrupted', mode: 'error', note: 'Execution halted by user barge-in' },
-  ending: { label: 'Closing session', mode: 'idle', note: 'Terminating channel' },
-  ended: { label: 'Session ended', mode: 'idle', note: 'Standby' },
-  error: { label: 'Action failed', mode: 'error', note: 'Execution halted or connection timed out' },
+const STATE_CONFIG: Record<string, { label: string; note: string; orb: OrbMode; pill: string }> = {
+  idle: {
+    label: 'Ready',
+    note: 'Tap the orb to start talking, or type a command.',
+    orb: 'idle',
+    pill: 'text-sky-300 bg-sky-500/10 border-sky-500/25',
+  },
+  listening: {
+    label: 'Listening',
+    note: 'I hear you — speak naturally.',
+    orb: 'listening',
+    pill: 'text-cyan-300 bg-cyan-500/10 border-cyan-500/30',
+  },
+  transcribing: {
+    label: 'Hearing you...',
+    note: 'Converting your voice into a command.',
+    orb: 'listening',
+    pill: 'text-cyan-300 bg-cyan-500/10 border-cyan-500/30',
+  },
+  routing: {
+    label: 'Planning',
+    note: 'Choosing the safest way to complete this.',
+    orb: 'thinking',
+    pill: 'text-indigo-300 bg-indigo-500/10 border-indigo-500/30',
+  },
+  thinking: {
+    label: 'Thinking',
+    note: 'Checking context and safety boundaries.',
+    orb: 'thinking',
+    pill: 'text-indigo-300 bg-indigo-500/10 border-indigo-500/30',
+  },
+  observing: {
+    label: 'Observing',
+    note: 'Reading your screen and active window.',
+    orb: 'thinking',
+    pill: 'text-violet-300 bg-violet-500/10 border-violet-500/30',
+  },
+  executing: {
+    label: 'Working',
+    note: 'Running the verified action on your device.',
+    orb: 'executing',
+    pill: 'text-amber-300 bg-amber-500/10 border-amber-500/30',
+  },
+  searching: {
+    label: 'Searching',
+    note: 'Scanning folders and matching results.',
+    orb: 'executing',
+    pill: 'text-amber-300 bg-amber-500/10 border-amber-500/30',
+  },
+  analyzing: {
+    label: 'Verifying',
+    note: 'Confirming the result matches your goal.',
+    orb: 'thinking',
+    pill: 'text-indigo-300 bg-indigo-500/10 border-indigo-500/30',
+  },
+  speaking: {
+    label: 'Speaking',
+    note: 'Tap the orb anytime to interrupt.',
+    orb: 'speaking',
+    pill: 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30',
+  },
+  interrupted: {
+    label: 'Paused',
+    note: 'Stopped immediately at your request.',
+    orb: 'error',
+    pill: 'text-rose-300 bg-rose-500/10 border-rose-500/30',
+  },
+  error: {
+    label: 'Needs attention',
+    note: 'Action halted or connection dropped.',
+    orb: 'error',
+    pill: 'text-rose-300 bg-rose-500/10 border-rose-500/30',
+  },
+  ending: {
+    label: 'Closing',
+    note: 'Wrapping up voice session.',
+    orb: 'idle',
+    pill: 'text-slate-300 bg-slate-500/10 border-slate-500/25',
+  },
+  ended: {
+    label: 'Ready',
+    note: 'Voice session ended. Tap anytime to resume.',
+    orb: 'idle',
+    pill: 'text-sky-300 bg-sky-500/10 border-sky-500/25',
+  },
 }
 
 export function AICore() {
-  const { aiCoreState: storeState, computerState } = useStore()
+  const { aiCoreState: storeState, computerState, appMode } = useStore()
   const [voiceState, setVoiceState] = useState<VoiceSessionState>('IDLE')
   const [isVoiceActive, setIsVoiceActive] = useState<boolean>(false)
 
@@ -35,113 +105,101 @@ export function AICore() {
     return unsub
   }, [])
 
-  const rawState = isVoiceActive ? voiceState.toLowerCase() : storeState
-  const currentConfig = STATE_MAPPINGS[rawState] || STATE_MAPPINGS.idle
+  const rawState = isVoiceActive
+    ? voiceState.toLowerCase()
+    : computerState.isRunning && appMode === 'computer'
+      ? 'executing'
+      : storeState
+  const cfg = STATE_CONFIG[rawState] || STATE_CONFIG.idle
 
-  const isExecuting = rawState === 'executing' || rawState === 'searching'
-  const isListening = rawState === 'listening' || rawState === 'transcribing'
-  const isSpeaking = rawState === 'speaking'
-  const isError = rawState === 'error' || rawState === 'interrupted'
-
-  // Generate 20 calibrated spectrometer bars
-  const bars = useMemo(() => Array.from({ length: 24 }), [])
+  const handleOrbClick = useCallback(() => {
+    if (isVoiceActive) {
+      if (voiceState === 'SPEAKING') {
+        continuousVoiceController.bargeIn()
+      } else {
+        continuousVoiceController.stopSession()
+      }
+    } else {
+      continuousVoiceController.startSession()
+    }
+  }, [isVoiceActive, voiceState])
 
   return (
-    <div className="w-full max-w-xl mx-auto rounded border border-[#262B35] bg-[#16191E] p-4 text-[#E1E4EA] select-none">
-      {/* Top Header Rail */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262B35] pb-3 text-xs">
-        <div className="flex items-center gap-2 whitespace-nowrap">
-          {/* Signal Indicator Dot */}
-          <span
-            className={`w-2 h-2 rounded-full shrink-0 ${
-              isError
-                ? 'bg-[#E2604E]'
-                : isExecuting
-                ? 'bg-[#D97736] animate-pulse'
-                : isListening
-                ? 'bg-[#D97736]'
-                : isSpeaking
-                ? 'bg-[#2EA069]'
-                : 'bg-[#828997]/50'
-            }`}
-          />
-          <span className="font-medium text-[#E1E4EA]">{currentConfig.label}</span>
-          <span className="text-[#828997] font-mono text-[11px]">[{rawState}]</span>
-        </div>
+    <div className="w-full max-w-xs mx-auto flex flex-col items-center text-center gap-4 px-2 py-4 select-none">
+      {/* Status Badge */}
+      <span
+        className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-[11px] font-medium tracking-wide transition-colors ${cfg.pill}`}
+      >
+        <span
+          className={`w-1.5 h-1.5 rounded-full bg-current ${
+            cfg.orb !== 'idle' ? 'animate-pulse' : ''
+          }`}
+        />
+        <span>{cfg.label}</span>
+      </span>
 
-        <div className="flex items-center gap-3 text-[#828997] font-mono text-[11px] whitespace-nowrap">
-          <span className="flex items-center gap-1 whitespace-nowrap">
-            <Terminal size={12} className="text-[#828997] shrink-0" />
-            <span>PID: verified</span>
-          </span>
-          <span className="flex items-center gap-1 whitespace-nowrap">
-            <Mic size={12} className={isListening ? 'text-[#D97736] shrink-0' : 'text-[#828997] shrink-0'} />
-            <span>{isListening ? 'Audio live' : 'Muted'}</span>
-          </span>
-        </div>
+      {/* Interactive Reactive Neural Orb */}
+      <NeuralOrb
+        mode={cfg.orb}
+        size={208}
+        onClick={handleOrbClick}
+        ariaLabel={
+          isVoiceActive
+            ? voiceState === 'SPEAKING'
+              ? 'Interrupt JARVIS'
+              : 'Stop voice session'
+            : 'Start voice session with JARVIS'
+        }
+      />
+
+      {/* Friendly Live Prompt / Helper Copy (never truncated) */}
+      <div className="space-y-1.5 max-w-[260px]">
+        <p className="text-xs text-jarvis-light/90 leading-relaxed">{cfg.note}</p>
       </div>
 
-      {/* Central Calibrated Spectrometer / Reticle */}
-      <div className="py-5 px-2">
-        <div className="flex items-end justify-between h-14 gap-1 px-4 bg-[#0E1013] rounded border border-[#262B35]/70">
-          {bars.map((_, i) => {
-            // Predictable, calm bar height based on real operational state
-            const centerDistance = Math.abs(i - 12) / 12
-            const baseFactor = 1 - centerDistance * 0.4
-            
-            let height = 4 // minimum baseline floor
-            let color = '#262B35' // idle hairline
+      {/* Tactile Voice Controls */}
+      <div className="flex items-center justify-center gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            if (isVoiceActive) continuousVoiceController.stopSession()
+            else continuousVoiceController.startSession()
+          }}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium border transition-all cursor-pointer ${
+            isVoiceActive
+              ? 'bg-rose-500/15 text-rose-300 border-rose-500/35 hover:bg-rose-500/25'
+              : 'bg-cyan-500/15 text-cyan-200 border-cyan-400/35 hover:bg-cyan-500/25'
+          }`}
+        >
+          {isVoiceActive ? <MicOff size={13} /> : <Mic size={13} />}
+          <span>{isVoiceActive ? 'Stop Voice' : 'Talk to JARVIS'}</span>
+        </button>
 
-            if (isListening) {
-              const variance = ((i * 17) % 7) * 4
-              height = Math.max(6, Math.min(48, variance * baseFactor + 8))
-              color = '#D97736'
-            } else if (isSpeaking) {
-              const variance = ((i * 23) % 9) * 4.5
-              height = Math.max(6, Math.min(44, variance * baseFactor + 6))
-              color = '#2EA069'
-            } else if (isExecuting) {
-              const variance = ((i * 13) % 5) * 5
-              height = Math.max(6, Math.min(36, variance + 6))
-              color = '#D97736'
-            } else if (isError) {
-              height = 8
-              color = '#E2604E'
-            }
-
-            return (
-              <motion.div
-                key={i}
-                className="flex-1 rounded-t-sm"
-                style={{ backgroundColor: color }}
-                animate={{ height: `${height}px` }}
-                transition={{ duration: 0.15, ease: 'easeOut' }}
-              />
-            )
-          })}
-        </div>
+        {voiceState === 'SPEAKING' && (
+          <button
+            type="button"
+            onClick={() => continuousVoiceController.bargeIn()}
+            className="inline-flex items-center gap-1 px-3 py-2 rounded-full text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-400/35 hover:bg-amber-500/25 transition-all cursor-pointer"
+          >
+            <Square size={11} />
+            <span>Interrupt</span>
+          </button>
+        )}
       </div>
 
-      {/* Bottom Telemetry Note & Action Guard */}
-      <div className="flex items-center justify-between text-xs text-[#828997] pt-2 border-t border-[#262B35] font-mono">
-        <span className="truncate pr-4 font-sans text-xs text-[#828997]">
-          {currentConfig.note}
+      {/* Subtle Safety Footnote */}
+      <div className="inline-flex items-center gap-1.5 text-[10px] text-jarvis-muted font-mono">
+        <ShieldCheck
+          size={12}
+          className={computerState.needsConfirm ? 'text-amber-400' : 'text-emerald-400/80'}
+        />
+        <span>
+          {computerState.needsConfirm
+            ? 'Awaiting your approval'
+            : appMode === 'computer'
+              ? 'Safe mode · Confirms risky actions'
+              : 'Zero-fabrication truth guard active'}
         </span>
-        <div className="flex items-center gap-2 shrink-0">
-          {computerState.lastVerified ? (
-            <span className="inline-flex items-center gap-1 text-[#2EA069] text-[11px]">
-              <CheckCircle2 size={12} />
-              <span>State verified</span>
-            </span>
-          ) : isExecuting ? (
-            <span className="inline-flex items-center gap-1 text-[#D97736] text-[11px]">
-              <Activity size={12} className="animate-spin" />
-              <span>Step in progress</span>
-            </span>
-          ) : (
-            <span className="text-[11px] text-[#828997]">Safety interlock armed</span>
-          )}
-        </div>
       </div>
     </div>
   )

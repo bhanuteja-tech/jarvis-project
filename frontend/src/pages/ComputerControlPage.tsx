@@ -1,14 +1,19 @@
 import { useState, useRef, useEffect } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
 import {
+  ShieldCheck,
   CheckCircle2,
   XCircle,
-  AlertTriangle,
   Clock,
   Terminal,
   Send,
   AppWindow,
-  Check
+  Check,
+  FolderOpen,
+  Globe,
+  FileSearch,
+  Laptop,
+  Square,
+  Sparkles,
 } from 'lucide-react'
 import { useStore } from '../store/useStore'
 import { ConfirmationInterlock } from '../components/ConfirmationInterlock'
@@ -17,10 +22,43 @@ interface ComputerControlPageProps {
   sendMessage: (text: string) => void
 }
 
+const QUICK_CARDS = [
+  {
+    title: 'Open Apps',
+    hint: 'Launch Chrome, VS Code, or Explorer',
+    command: 'Open Chrome and search GitHub',
+    icon: AppWindow,
+    accent: 'text-sky-400 bg-sky-500/10 border-sky-500/20',
+  },
+  {
+    title: 'Explore Folders',
+    hint: 'Jump straight to Desktop or Music',
+    command: 'Open File Explorer to Desktop',
+    icon: FolderOpen,
+    accent: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
+  },
+  {
+    title: 'Browse & Search',
+    hint: 'Navigate pages and tabs automatically',
+    command: 'Open YouTube',
+    icon: Globe,
+    accent: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+  },
+  {
+    title: 'Find Recent Files',
+    hint: 'Scan Downloads for PDFs or docs',
+    command: 'Find all recent PDF downloads',
+    icon: FileSearch,
+    accent: 'text-violet-400 bg-violet-500/10 border-violet-500/20',
+  },
+]
+
+const PIPELINE_STAGES = ['Plan', 'Act', 'Observe', 'Verify'] as const
+
 function StatusIndicator({ verified }: { verified: boolean | null }) {
   if (verified === true) {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono text-[#2EA069] bg-[#2EA069]/10 border border-[#2EA069]/30">
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/30">
         <CheckCircle2 size={12} />
         <span>Verified</span>
       </span>
@@ -28,16 +66,16 @@ function StatusIndicator({ verified }: { verified: boolean | null }) {
   }
   if (verified === false) {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono text-[#E2604E] bg-[#E2604E]/5 border border-[#E2604E]/30">
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-rose-300 bg-rose-500/10 border border-rose-500/30">
         <XCircle size={12} />
-        <span>Failed</span>
+        <span>Unverified</span>
       </span>
     )
   }
   return (
-    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono text-[#D97736] bg-[#D97736]/10 border border-[#D97736]/30">
-      <AlertTriangle size={12} />
-      <span>Pending</span>
+    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-jarvis-muted bg-jarvis-surface/50 border border-jarvis-border/50">
+      <Clock size={11} />
+      <span>Ready</span>
     </span>
   )
 }
@@ -80,13 +118,12 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
   const activeApp = rawApp || (computerContext.activeBrowser ? 'Browser' : 'Desktop')
   const activeWindow = computerContext.activeWindow || computerContext.windowTitle || 'Main Display'
 
-  // Format directory to OS-agnostic syntax (e.g. ~/Desktop)
   const normalizePath = (p: string | null | undefined): string => {
     if (!p) return '~/Desktop'
     const clean = p.replace(/\\/g, '/')
     if (clean.includes('/Users/') || clean.includes('/home/')) {
       const parts = clean.split('/')
-      const idx = parts.findIndex(part => part === 'Users' || part === 'home')
+      const idx = parts.findIndex((part) => part === 'Users' || part === 'home')
       if (idx !== -1 && parts[idx + 2]) {
         return `~/${parts.slice(idx + 2).join('/')}`
       }
@@ -97,91 +134,150 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
   const activeDirectory = normalizePath(computerContext.currentDirectory)
   const activeUrl = isExplorer
     ? activeDirectory
-    : (computerContext.currentUrl || (computerContext.domain ? `https://${computerContext.domain}` : 'No active page'))
+    : computerContext.currentUrl ||
+      (computerContext.domain ? `https://${computerContext.domain}` : 'No active page')
+
+  // Visual stage index for the Plan -> Act -> Observe -> Verify bar
+  const activeStageIdx = computerState.lastVerified === true
+    ? 4
+    : computerState.isRunning
+      ? Math.min(3, Math.max(0, computerState.currentStepIdx))
+      : -1
 
   return (
-    <div className="flex flex-col h-full bg-[#0E1013] text-[#E1E4EA] overflow-hidden select-none">
+    <div className="flex flex-col h-full bg-[#0C0F14] text-[#E6EAF2] overflow-hidden select-none">
       {/* Sub-Header Status Rail */}
-      <div className="h-12 px-4 sm:px-6 border-b border-[#262B35] flex items-center justify-between shrink-0 bg-[#16191E] text-xs">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
-            <span className={`w-2 h-2 rounded-full ${computerState.isRunning ? 'bg-[#D97736] animate-pulse' : 'bg-[#2EA069]'}`} />
-            <span className="font-semibold text-[#E1E4EA]">Mission Console</span>
-          </div>
-          <span className="text-[#828997]">|</span>
-          <span className="text-[#828997] font-mono text-[11px] truncate">
-            {computerState.isRunning ? 'Executing step sequence' : 'System standing by'}
+      <div className="h-12 px-4 sm:px-6 border-b border-white/10 flex items-center justify-between shrink-0 bg-[#12161E]/90 backdrop-blur text-xs">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              computerState.isRunning ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
+            }`}
+          />
+          <span className="font-semibold text-white whitespace-nowrap">Mission Console</span>
+          <span className="text-white/20 hidden sm:inline">|</span>
+          <span className="text-jarvis-muted text-[11px] truncate hidden sm:inline">
+            {computerState.isRunning
+              ? 'Executing verified steps...'
+              : 'Ready for your next instruction'}
           </span>
         </div>
 
-        <div className="flex items-center gap-3 font-mono text-[11px]">
-          <span className="text-[#828997] hidden sm:inline">Verification:</span>
+        <div className="flex items-center gap-2.5 shrink-0">
+          {computerState.isRunning && (
+            <button
+              type="button"
+              onClick={() => sendMessage('stop')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium text-rose-200 bg-rose-500/20 border border-rose-400/40 hover:bg-rose-500/30 transition-colors cursor-pointer"
+            >
+              <Square size={10} />
+              <span>Stop</span>
+            </button>
+          )}
           <StatusIndicator verified={computerState.lastVerified} />
         </div>
       </div>
 
-      {/* Main 60/40 Console Layout (Stacks on mobile) */}
+      {/* Main 60/40 Console Layout */}
       <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
-        {/* LEFT COLUMN: COMMAND & EXECUTION JOURNAL (60%) */}
-        <div className="flex-1 md:w-3/5 flex flex-col border-b md:border-b-0 md:border-r border-[#262B35] overflow-hidden">
-          {/* Scrollable Journal */}
+        {/* LEFT COLUMN: INTERACTIVE COMMAND & EXECUTION STREAM */}
+        <div className="flex-1 md:w-3/5 flex flex-col border-b md:border-b-0 md:border-r border-white/10 overflow-hidden">
+          {/* Live Execution Pipeline Strip */}
+          <div className="px-4 sm:px-6 py-2.5 border-b border-white/5 bg-[#10141B]/70 flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-hide">
+            {PIPELINE_STAGES.map((stage, idx) => {
+              const done = activeStageIdx > idx
+              const active = activeStageIdx === idx
+              return (
+                <div key={stage} className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-medium border transition-colors ${
+                      done
+                        ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
+                        : active
+                          ? 'text-cyan-200 bg-cyan-500/15 border-cyan-400/40'
+                          : 'text-jarvis-muted/70 bg-white/[0.02] border-white/10'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        done
+                          ? 'bg-emerald-400'
+                          : active
+                            ? 'bg-cyan-400 animate-pulse'
+                            : 'bg-white/20'
+                      }`}
+                    />
+                    {stage}
+                  </span>
+                  {idx < PIPELINE_STAGES.length - 1 && (
+                    <span className="text-white/15 text-[10px]">→</span>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+
+          {/* Scrollable Journal / Friendly Empty State */}
           <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 scrollbar-thin">
-            {/* Active Goal / Plan Card */}
             {computerState.planDescription ? (
-              <div className="p-4 rounded bg-[#16191E] border border-[#262B35] space-y-3">
-                <div className="flex items-center justify-between border-b border-[#262B35] pb-2 text-xs">
-                  <span className="text-[#828997] font-mono text-[11px]">Active Plan</span>
+              <div className="p-4 rounded-2xl bg-[#131822] border border-white/10 space-y-3 shadow-lg">
+                <div className="flex items-center justify-between border-b border-white/10 pb-2 text-xs">
+                  <span className="text-jarvis-muted font-medium">Active Plan</span>
                   {computerState.isRunning && (
-                    <span className="text-[#D97736] font-mono text-[11px] flex items-center gap-1">
+                    <span className="text-amber-300 font-mono text-[11px] flex items-center gap-1">
                       <Clock size={11} className="animate-spin" />
                       <span>Running</span>
                     </span>
                   )}
                 </div>
 
-                <p className="text-sm font-medium text-[#E1E4EA]">
-                  {computerState.planDescription}
-                </p>
+                <p className="text-sm font-medium text-white">{computerState.planDescription}</p>
 
-                {/* Step List */}
                 {computerState.steps.length > 0 && (
-                  <div className="space-y-1.5 pt-1">
+                  <div className="space-y-2 pt-1">
                     {computerState.steps.map((step, idx) => {
-                      const isDone = idx < computerState.currentStepIdx || idx < computerState.stepResults.length
+                      const isDone =
+                        idx < computerState.currentStepIdx || idx < computerState.stepResults.length
                       const isActive = idx === computerState.currentStepIdx && computerState.isRunning
                       const result = computerState.stepResults[idx]
 
                       return (
                         <div
                           key={idx}
-                          className={`flex items-center gap-2.5 p-2 rounded border text-xs font-mono transition-colors ${
+                          className={`flex items-center gap-3 p-2.5 rounded-xl border text-xs transition-colors ${
                             isActive
-                              ? 'bg-[#D97736]/10 border-[#D97736]/40 text-[#E1E4EA]'
+                              ? 'bg-cyan-500/10 border-cyan-400/35 text-white'
                               : isDone
-                              ? result?.verified === false
-                                ? 'bg-[#E2604E]/5 border-[#E2604E]/30 text-[#E2604E]'
-                                : 'bg-[#16191E] border-[#262B35] text-[#828997]'
-                              : 'bg-[#0E1013] border-[#262B35]/60 text-[#828997]/60'
+                                ? result?.verified === false
+                                  ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                                  : 'bg-emerald-500/5 border-emerald-500/20 text-jarvis-light'
+                                : 'bg-white/[0.02] border-white/5 text-jarvis-muted/70'
                           }`}
                         >
-                          <span className="w-4 text-center shrink-0">
+                          <span className="w-5 h-5 rounded-full flex items-center justify-center shrink-0 bg-black/30">
                             {isDone ? (
                               result?.verified === false ? (
-                                <XCircle size={13} className="text-[#E2604E]" />
+                                <XCircle size={13} className="text-rose-400" />
                               ) : (
-                                <Check size={13} className="text-[#2EA069]" />
+                                <Check size={13} className="text-emerald-400" />
                               )
                             ) : isActive ? (
-                              <span className="text-[#D97736] animate-pulse">▶</span>
+                              <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
                             ) : (
-                              '○'
+                              <span className="w-1.5 h-1.5 rounded-full bg-white/25" />
                             )}
                           </span>
 
-                          <span className="flex-1 truncate text-[11px] font-sans text-[#E1E4EA]">{step}</span>
+                          <span className="flex-1 truncate">{step}</span>
 
                           {result && (
-                            <span className="text-[10px] text-[#828997]">
+                            <span
+                              className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${
+                                result.verified === false
+                                  ? 'text-rose-300 bg-rose-500/10'
+                                  : 'text-emerald-300 bg-emerald-500/10'
+                              }`}
+                            >
                               {result.verified === false ? 'Failed' : 'Verified'}
                             </span>
                           )}
@@ -191,10 +287,9 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
                   </div>
                 )}
 
-                {/* Output Response */}
                 {computerState.lastResponse && (
-                  <div className="mt-3 p-3 rounded bg-[#0E1013] border border-[#262B35] text-xs text-[#E1E4EA] font-sans leading-relaxed">
-                    <span className="text-[#828997] font-mono text-[10px] block mb-1">
+                  <div className="mt-3 p-3.5 rounded-xl bg-[#0C0F14] border border-white/10 text-xs text-[#E6EAF2] leading-relaxed">
+                    <span className="text-cyan-300 font-medium text-[10px] uppercase tracking-wider block mb-1">
                       Assistant Report
                     </span>
                     {computerState.lastResponse}
@@ -202,30 +297,51 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
                 )}
               </div>
             ) : (
-              <div className="p-8 text-center text-xs text-[#828997] space-y-4">
-                <p>No task currently executing. Enter an instruction below to begin:</p>
-                <div className="flex flex-wrap justify-center gap-2 max-w-md mx-auto">
-                  {[
-                    'Open Chrome and search GitHub',
-                    'Open File Explorer to Desktop',
-                    'List folders in my project directory',
-                    'Find all recent PDF downloads',
-                  ].map((sample, i) => (
-                    <button
-                      key={i}
-                      onClick={() => sendMessage(sample)}
-                      className="px-2.5 py-1 rounded bg-[#16191E] hover:bg-[#262B35] border border-[#262B35] text-xs text-[#E1E4EA] transition-colors"
-                    >
-                      &ldquo;{sample}&rdquo;
-                    </button>
-                  ))}
+              <div className="max-w-lg mx-auto py-4 sm:py-6 space-y-5">
+                <div className="text-center space-y-1.5">
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-[10px] font-medium text-cyan-300">
+                    <Sparkles size={11} />
+                    <span>Pick an action or speak to the orb</span>
+                  </div>
+                  <h3 className="text-base font-semibold text-white">
+                    What should JARVIS do on your computer?
+                  </h3>
+                  <p className="text-xs text-jarvis-muted">
+                    Every step is observed, verified, and asks before taking risky actions.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {QUICK_CARDS.map((card) => {
+                    const Icon = card.icon
+                    return (
+                      <button
+                        key={card.title}
+                        type="button"
+                        onClick={() => sendMessage(card.command)}
+                        className="group p-3.5 rounded-2xl bg-[#131822] hover:bg-[#19202D] border border-white/10 hover:border-cyan-400/35 text-left transition-all cursor-pointer flex items-start gap-3"
+                      >
+                        <div className={`p-2 rounded-xl border shrink-0 ${card.accent}`}>
+                          <Icon size={16} />
+                        </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-xs font-semibold text-white group-hover:text-cyan-200 transition-colors">
+                            {card.title}
+                          </div>
+                          <div className="text-[11px] text-jarvis-muted leading-snug">
+                            {card.hint}
+                          </div>
+                        </div>
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
             )}
           </div>
 
           {/* Bottom Command Input Bar */}
-          <div className="p-3 pb-14 border-t border-[#262B35] bg-[#16191E]">
+          <div className="p-3 pb-14 border-t border-white/10 bg-[#12161E]">
             <div className="flex items-center gap-2">
               <input
                 ref={inputRef}
@@ -235,59 +351,67 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
                 aria-label="Instruct Jarvis"
                 placeholder="Instruct Jarvis... (e.g. 'Open ~/Desktop and find report.pdf')"
                 onKeyDown={handleKeyDown}
-                className="flex-1 px-3 py-2 rounded bg-[#0E1013] border border-[#262B35] text-xs text-[#E1E4EA] placeholder-[#828997] focus-visible:ring-2 focus-visible:ring-[#D97736] focus-visible:outline-none"
+                className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[#0C0F14] border border-white/10 text-xs text-white placeholder-jarvis-muted focus-visible:ring-2 focus-visible:ring-cyan-400/60 focus-visible:outline-none transition-colors"
               />
               <button
+                type="button"
                 onClick={handleSend}
-                className="px-3.5 py-2 rounded bg-[#D97736] hover:bg-[#D97736]/90 text-[#0E1013] font-medium text-xs flex items-center gap-1.5 transition-colors"
+                className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-semibold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-lg shadow-cyan-500/20 shrink-0"
               >
-                <span>Send</span>
+                <span>Run</span>
                 <Send size={12} />
               </button>
             </div>
           </div>
         </div>
 
-        {/* RIGHT COLUMN: MACHINE TELEMETRY & CONFIRMATION INTERLOCK (40%) */}
-        <div className="md:w-2/5 p-4 sm:p-6 pb-16 space-y-4 overflow-y-auto scrollbar-thin bg-[#16191E]/40">
-          {/* Active OS Focus Telemetry Bay */}
-          <div className="border border-[#262B35] bg-[#16191E] rounded p-4 space-y-3">
-            <div className="flex items-center justify-between border-b border-[#262B35] pb-2 text-xs">
-              <span className="font-semibold text-[#E1E4EA] flex items-center gap-1.5 font-sans">
-                <AppWindow size={13} className="text-[#D97736]" />
-                Active Machine Focus
+        {/* RIGHT COLUMN: LIVE MACHINE FOCUS & SAFETY INTERLOCK */}
+        <div className="md:w-2/5 p-4 sm:p-5 pb-16 space-y-4 overflow-y-auto scrollbar-thin bg-[#10141B]/60">
+          {/* Active OS Focus Cards */}
+          <div className="rounded-2xl border border-white/10 bg-[#131822] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2.5 text-xs whitespace-nowrap">
+              <span className="text-white font-semibold flex items-center gap-2 whitespace-nowrap">
+                <Laptop size={14} className="text-cyan-400 shrink-0" />
+                <span>Machine Focus</span>
               </span>
-              <span className="text-[10px] font-mono text-[#828997]">Grounded Telemetry</span>
+              <span className="text-[10px] font-mono text-jarvis-muted whitespace-nowrap">Live state</span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="p-2.5 rounded bg-[#0E1013] border border-[#262B35]">
-                <span className="text-[#828997] font-mono text-[10px] block">Application</span>
-                <p className="font-semibold text-[#E1E4EA] truncate pt-0.5">{activeApp}</p>
-              </div>
-
-              <div className="p-2.5 rounded bg-[#0E1013] border border-[#262B35]">
-                <span className="text-[#828997] font-mono text-[10px] block">Active Window</span>
-                <p className="font-semibold text-[#E1E4EA] truncate pt-0.5" title={activeWindow}>{activeWindow}</p>
-              </div>
-
-              <div className="p-2.5 rounded bg-[#0E1013] border border-[#262B35] col-span-2">
-                <span className="text-[#828997] font-mono text-[10px] block">
-                  {isExplorer ? 'Working Directory' : 'Target URL'}
+            <div className="space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-[#0C0F14] border border-white/5">
+                <span className="text-jarvis-muted flex items-center gap-2 shrink-0">
+                  <AppWindow size={13} className="text-sky-400" />
+                  <span>App</span>
                 </span>
-                <p className="font-mono text-[#E1E4EA] text-[11px] truncate pt-0.5">{activeUrl}</p>
+                <span className="text-white font-medium truncate">{activeApp}</span>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-[#0C0F14] border border-white/5">
+                <span className="text-jarvis-muted flex items-center gap-2 shrink-0">
+                  <FolderOpen size={13} className="text-amber-400" />
+                  <span>Window</span>
+                </span>
+                <span className="text-white font-medium truncate">{activeWindow}</span>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-[#0C0F14] border border-white/5">
+                <span className="text-jarvis-muted flex items-center gap-2 shrink-0">
+                  <Globe size={13} className="text-emerald-400" />
+                  <span>{isExplorer ? 'Folder' : 'Page'}</span>
+                </span>
+                <span className="text-jarvis-light font-mono text-[11px] truncate">{activeUrl}</span>
               </div>
             </div>
           </div>
 
-          {/* Confirmation Interlock Gate (when required) */}
+          {/* Safety Interlock */}
           {computerState.needsConfirm && (
             <ConfirmationInterlock
               request={{
-                actionId: computerState.taskId || 'action_confirm_pending',
-                tool: computerState.target || 'high_risk_action',
-                target: activeUrl || computerState.target || '~/Desktop',
-                blastRadius: computerState.blastRadius || computerState.lastResponse || 'Physical change on your local machine',
+                actionId: computerState.taskId || 'pending-action',
+                tool: 'computer_action',
+                target: computerState.target || 'requested target',
+                blastRadius: computerState.blastRadius || undefined,
                 dangerLevel: computerState.dangerLevel || 'high',
                 confirmationTimeoutSeconds: computerState.confirmationTimeoutSeconds ?? 120,
                 timeoutSeconds: computerState.timeoutSeconds ?? 30,
@@ -298,52 +422,47 @@ export function ComputerControlPage({ sendMessage }: ComputerControlPageProps) {
             />
           )}
 
-          {/* Advanced Diagnostic Telemetry Accordion */}
-          <div className="border border-[#262B35] bg-[#16191E] rounded overflow-hidden text-xs">
+          {/* Diagnostic Telemetry Accordion */}
+          <div className="border border-white/10 bg-[#131822] rounded-2xl overflow-hidden text-xs">
             <button
+              type="button"
               onClick={() => setDebugOpen(!debugOpen)}
-              className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-[#262B35]/50 transition-colors"
+              className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
             >
-              <span className="font-mono text-[11px] text-[#828997] flex items-center gap-1.5">
-                <Terminal size={12} />
+              <span className="text-jarvis-light flex items-center gap-2 font-medium">
+                <Terminal size={13} className="text-cyan-400" />
                 <span>Protocol Telemetry</span>
               </span>
-              <span className="text-[10px] font-mono text-[#828997]">
+              <span className="text-jarvis-muted font-mono text-[11px]">
                 {debugOpen ? 'Hide' : 'Inspect'}
               </span>
             </button>
 
-            <AnimatePresence>
-              {debugOpen && (
-                <motion.div
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  className="border-t border-[#262B35] p-3 font-mono text-[11px] space-y-2 bg-[#0E1013]"
-                >
-                  <div className="grid grid-cols-2 gap-2 text-[#828997]">
-                    <div>
-                      <span>Intent:</span>{' '}
-                      <span className="text-[#E1E4EA]">{computerState.intent || 'idle'}</span>
-                    </div>
-                    <div>
-                      <span>Task ID:</span>{' '}
-                      <span className="text-[#E1E4EA]">{computerState.taskId?.slice(0, 10) || 'none'}</span>
-                    </div>
-                    <div>
-                      <span>Verified:</span>{' '}
-                      <span className={computerState.lastVerified ? 'text-[#2EA069]' : 'text-[#828997]'}>
-                        {String(computerState.lastVerified)}
-                      </span>
-                    </div>
-                    <div>
-                      <span>Step Count:</span>{' '}
-                      <span className="text-[#E1E4EA]">{computerState.steps.length}</span>
-                    </div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+            {debugOpen && (
+              <div className="p-4 pt-2 border-t border-white/10 space-y-2 text-[11px] font-mono text-jarvis-muted">
+                <div className="flex justify-between gap-2">
+                  <span>Active Directory</span>
+                  <span className="text-jarvis-light truncate">{activeDirectory}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>Task ID</span>
+                  <span className="text-jarvis-light truncate">{computerState.taskId || 'none'}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>Step Index</span>
+                  <span className="text-jarvis-light">
+                    {computerState.currentStepIdx} / {computerState.steps.length}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>Safety Gate</span>
+                  <span className="text-emerald-300 inline-flex items-center gap-1">
+                    <ShieldCheck size={11} />
+                    <span>Fail-closed</span>
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

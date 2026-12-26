@@ -508,42 +508,48 @@ export function ConversationPanel({ messages, onSendMessage, onResumeUpload }: C
           </button>
         </div>
 
-        {/* Quick Actions */}
-        <div className="mt-2.5 flex gap-1.5 overflow-x-auto scrollbar-hide pb-0.5">
-          {/* Quick Voice Session Action Button */}
-          <button
-            type="button"
-            onClick={toggleVoiceSession}
-            className={`px-3 py-1.5 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5 ${
-              isVoiceActive
-                ? 'bg-[#E2604E]/5 text-[#E2604E] border-[#E2604E]/30 hover:bg-[#E2604E]/10'
-                : 'bg-[#16191E] text-[#D97736] border-[#262B35] hover:bg-[#262B35]'
-            }`}
-          >
-            {isVoiceActive ? (
-              <>
-                <Square size={12} className="text-[#E2604E]" />
-                <span>Stop voice</span>
-              </>
-            ) : (
-              <>
-                <Mic size={12} className="text-[#D97736]" />
-                <span>Start voice</span>
-              </>
-            )}
-          </button>
-
-          {quickActions.map((action) => (
+        {/* Quick Actions with subtle right-edge fade scroll cue */}
+        <div className="relative mt-2.5">
+          <div className="flex gap-1.5 overflow-x-auto scrollbar-hide pb-0.5 pr-8">
+            {/* Quick Voice Session Action Button */}
             <button
-              key={action}
-              onClick={() => {
-                onSendMessage(action)
-              }}
-              className="px-3 py-1.5 text-[11px] bg-jarvis-surface/40 border border-jarvis-border/30 rounded-full text-jarvis-muted hover:text-jarvis-accent hover:border-jarvis-accent/30 transition-all whitespace-nowrap cursor-pointer"
+              type="button"
+              onClick={toggleVoiceSession}
+              className={`px-3 py-1.5 text-[11px] font-medium rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                isVoiceActive
+                  ? 'bg-rose-500/10 text-rose-300 border-rose-500/30 hover:bg-rose-500/20'
+                  : 'bg-cyan-500/10 text-cyan-200 border-cyan-500/30 hover:bg-cyan-500/20'
+              }`}
             >
-              {action}
+              {isVoiceActive ? (
+                <>
+                  <Square size={12} className="text-rose-400" />
+                  <span>Stop voice</span>
+                </>
+              ) : (
+                <>
+                  <Mic size={12} className="text-cyan-300" />
+                  <span>Start voice</span>
+                </>
+              )}
             </button>
-          ))}
+
+            {quickActions.map((action) => (
+              <button
+                key={action}
+                onClick={() => {
+                  onSendMessage(action)
+                }}
+                className="px-3 py-1.5 text-[11px] bg-jarvis-surface/40 border border-jarvis-border/30 rounded-full text-jarvis-muted hover:text-jarvis-accent hover:border-jarvis-accent/30 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {action}
+              </button>
+            ))}
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-[#0E1117] to-transparent"
+          />
         </div>
       </div>
     </div>

@@ -40,7 +40,7 @@ export function VoiceDebugPanel() {
 
   return (
     <div
-      className={`fixed bottom-3 right-3 z-50 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-zinc-950/95 border border-cyan-500/30 shadow-2xl backdrop-blur-xl text-xs font-mono text-zinc-300 overflow-hidden flex flex-col ${
+      className={`hidden md:flex fixed bottom-3 right-3 z-50 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-zinc-950/95 border border-cyan-500/30 shadow-2xl backdrop-blur-xl text-xs font-mono text-zinc-300 overflow-hidden flex-col ${
         isMinimized ? 'w-auto' : 'w-96'
       }`}
     >
