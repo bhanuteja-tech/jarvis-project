@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, Query, WebSocket, status
+from fastapi import Depends, Header, HTTPException, Query, Request, WebSocket, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DBSession
@@ -22,6 +22,7 @@ security_scheme = HTTPBearer(auto_error=False)
 
 
 async def get_current_token_payload(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security_scheme)],
 ) -> TokenPayload:
     """Validate Bearer token from Authorization header and return claims."""
@@ -31,8 +32,9 @@ async def get_current_token_payload(
             detail="Authentication required",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    app_settings = getattr(request.app.state, "settings", None) or get_settings()
     try:
-        return decode_token(credentials.credentials, expected_type="access")
+        return decode_token(credentials.credentials, expected_type="access", settings=app_settings)
     except ExpiredTokenError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

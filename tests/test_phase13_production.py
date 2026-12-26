@@ -320,3 +320,64 @@ class TestRateLimiterAndMetrics:
         app = create_app(Settings(metrics_enabled=False))
         with TestClient(app) as tc:
             assert tc.get("/metrics").status_code == 404
+
+
+class TestAuthenticatedPersistentRoutes:
+    def test_saved_jobs_crud_persists_per_user_and_isolates_tenants(
+        self, p13_client: TestClient
+    ) -> None:
+        tok_a = p13_client.post(
+            "/api/auth/register",
+            json={"email": "sj_a@example.com", "password": "Password123!"},
+        ).json()["access_token"]
+        tok_b = p13_client.post(
+            "/api/auth/register",
+            json={"email": "sj_b@example.com", "password": "Password123!"},
+        ).json()["access_token"]
+        ha = {"Authorization": f"Bearer {tok_a}"}
+        hb = {"Authorization": f"Bearer {tok_b}"}
+
+        # Alice saves a job (no session_id required when authenticated).
+        r_save = p13_client.post(
+            "/api/jobs/saved",
+            headers=ha,
+            json={"job_key": "gh:777", "title": "Staff Eng", "company": "Acme"},
+        )
+        assert r_save.status_code == 200
+        assert r_save.json()["saved"] is True
+
+        # Bob cannot see, update, or delete Alice's saved job.
+        assert p13_client.get("/api/jobs/saved", headers=hb).json()["jobs"] == []
+        assert (
+            p13_client.patch(
+                "/api/jobs/saved/gh:777", headers=hb, json={"status": "rejected"}
+            ).json()["updated"]
+            is False
+        )
+        assert p13_client.delete("/api/jobs/saved/gh:777", headers=hb).json()["removed"] is False
+
+        # Alice updates & lists her own job, then removes it.
+        assert (
+            p13_client.patch(
+                "/api/jobs/saved/gh:777", headers=ha, json={"status": "applied"}
+            ).json()["updated"]
+            is True
+        )
+        jobs_a = p13_client.get("/api/jobs/saved", headers=ha).json()["jobs"]
+        assert len(jobs_a) == 1
+        assert jobs_a[0]["status"] == "applied"
+        assert p13_client.delete("/api/jobs/saved/gh:777", headers=ha).json()["removed"] is True
+        assert p13_client.get("/api/jobs/saved", headers=ha).json()["jobs"] == []
+
+    def test_saved_jobs_and_prefs_require_auth_in_production(self) -> None:
+        prod = Settings(
+            environment="production",
+            jwt_secret_key="p" * 40,
+            jarvis_vault_secret_key="v" * 40,
+            jarvis_allow_unauthenticated=False,
+        )
+        app = create_app(prod)
+        with TestClient(app) as tc:
+            assert tc.get("/api/jobs/saved").status_code == 401
+            assert tc.post("/api/jobs/saved", json={"title": "X"}).status_code == 401
+            assert tc.post("/api/llm/preferences", json={}).status_code == 401

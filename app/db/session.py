@@ -26,6 +26,8 @@ def create_db_engine(database_url: str) -> Engine:
                 "pool_timeout": 30,
             }
         )
+        if database_url.startswith("postgresql"):
+            kwargs["connect_args"] = {"connect_timeout": 2}
     return create_engine(database_url, **kwargs)
 
 

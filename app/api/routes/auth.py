@@ -74,9 +74,14 @@ def _extract_refresh_token(
     return None
 
 
+def _app_settings(request: Request) -> Settings:
+    return getattr(request.app.state, "settings", None) or get_settings()
+
+
 @router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)
 def register_user(
     payload: UserCreate,
+    request: Request,
     response: Response,
     db: Annotated[DBSession, Depends(get_db)],
 ) -> Token:
@@ -106,7 +111,7 @@ def register_user(
         ) from exc
     db.refresh(user)
 
-    settings = get_settings()
+    settings = _app_settings(request)
     access_token = create_access_token(str(user.id), user.email, settings=settings)
     refresh_token = create_refresh_token(str(user.id), user.email, settings=settings)
     _set_refresh_cookie(response, refresh_token, settings)
@@ -122,6 +127,7 @@ def register_user(
 @router.post("/login", response_model=Token)
 def login_user(
     payload: UserLogin,
+    request: Request,
     response: Response,
     db: Annotated[DBSession, Depends(get_db)],
 ) -> Token:
@@ -139,7 +145,7 @@ def login_user(
             detail="User account is inactive",
         )
 
-    settings = get_settings()
+    settings = _app_settings(request)
     access_token = create_access_token(str(user.id), user.email, settings=settings)
     refresh_token = create_refresh_token(str(user.id), user.email, settings=settings)
     _set_refresh_cookie(response, refresh_token, settings)
@@ -172,7 +178,7 @@ async def refresh_token_endpoint(
             detail="refresh_token is required",
         )
 
-    settings = get_settings()
+    settings = _app_settings(request)
     try:
         claims: TokenPayload = decode_token(
             token_value, expected_type="refresh", settings=settings
@@ -247,7 +253,7 @@ async def logout_user(
     token_value = _extract_refresh_token(request, refresh_token, body)
     revoked = False
     if token_value:
-        settings = get_settings()
+        settings = _app_settings(request)
         try:
             claims = decode_token(token_value, expected_type="refresh", settings=settings)
             ttl = max(1, int((claims.exp or 0) - time.time()))

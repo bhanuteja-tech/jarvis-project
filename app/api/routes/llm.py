@@ -127,36 +127,113 @@ def _snapshot_from_state(state: dict[str, Any] | None, index: int) -> dict[str, 
     return snapshot
 
 
+def _resolve_user_uuid(request: Request, settings: Settings):
+    """Return authenticated user UUID if valid Bearer JWT present.
+
+    In production (with ``jarvis_allow_unauthenticated=False``), rejects
+    missing or invalid tokens with HTTP 401. In development/test mode,
+    returns ``None`` when no Authorization header is sent so anonymous
+    session-scoped workflows remain backward compatible.
+    """
+    import uuid
+
+    from fastapi import HTTPException
+
+    from app.auth.security import ExpiredTokenError, InvalidTokenError, decode_token
+
+    auth_hdr = request.headers.get("authorization") or ""
+    if not auth_hdr:
+        if settings.environment == "production" and not settings.jarvis_allow_unauthenticated:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        return None
+    parts = auth_hdr.split()
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        raise HTTPException(status_code=401, detail="Invalid authorization header")
+    try:
+        claims = decode_token(parts[1], expected_type="access", settings=settings)
+        return uuid.UUID(str(claims.sub))
+    except (ExpiredTokenError, InvalidTokenError, ValueError, TypeError):
+        raise HTTPException(status_code=401, detail="Invalid or expired token") from None
+
+
+def _db_scope(request: Request):
+    from contextlib import contextmanager
+
+    from app.db.session import create_session_factory, get_db, session_scope
+
+    override = request.app.dependency_overrides.get(get_db)
+    if override is not None:
+        @contextmanager
+        def _override_scope():
+            gen = override()
+            session = next(gen)
+            try:
+                yield session
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                try:
+                    next(gen)
+                except StopIteration:
+                    pass
+
+        return _override_scope()
+
+    factory = getattr(request.app.state, "db_session_factory", None)
+    if factory is None:
+        engine = getattr(request.app.state, "db_engine", None)
+        if engine is None:
+            return None
+        factory = create_session_factory(engine)
+        request.app.state.db_session_factory = factory
+    return session_scope(factory)
+
+
+_ALLOWED_SAVED_STATUSES = frozenset({"saved", "applied", "interviewing", "rejected", "archived"})
+
+
 @router.post("/api/jobs/saved")
 async def save_job(request: Request) -> dict[str, Any]:
-    session_id, session = _session(request)
-    if not session_id or session is None:
-        from fastapi import HTTPException
+    from decimal import Decimal
 
-        raise HTTPException(status_code=400, detail={"code": "missing_session",
-                                                     "message": "unknown session"})
+    from fastapi import HTTPException
+    from sqlalchemy import select
+
+    from app.db.models import SavedJobORM
+
+    settings = _settings(request)
+    user_uuid = _resolve_user_uuid(request, settings)
+    session_id, session = _session(request)
+    if user_uuid is None and (not session_id or session is None):
+        raise HTTPException(
+            status_code=400, detail={"code": "missing_session", "message": "unknown session"}
+        )
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001
         body = {}
-    index = body.get("job_index") if isinstance(body, dict) else None
+    body = body if isinstance(body, dict) else {}
+    index = body.get("job_index")
 
     # Prefer the session's most recent artifacts (fresh snapshot), else the
     # session's last workflow state.
     from app.api.routes.jarvis import _artifact_store, _run_store
 
     artifacts = None
-    for rid in _run_store().ids_newest_first():
-        rec = _run_store().get(rid)
-        if not rec or rec.get("session_id") != session_id:
-            continue
-        candidate = _artifact_store().get(rid)
-        if candidate and candidate.get("jobs"):
-            artifacts = candidate
-            break
+    if session_id:
+        for rid in _run_store().ids_newest_first():
+            rec = _run_store().get(rid)
+            if not rec or rec.get("session_id") != session_id:
+                continue
+            candidate = _artifact_store().get(rid)
+            if candidate and candidate.get("jobs"):
+                artifacts = candidate
+                break
 
-    snapshot = _snapshot_from_state(artifacts or session.last_state, index)
-    if snapshot is None and isinstance(body, dict) and (body.get("job_key") or body.get("title")):
+    snapshot = _snapshot_from_state(artifacts or (session.last_state if session else None), index)
+    if snapshot is None and (body.get("job_key") or body.get("title")):
         snapshot = {
             "job_key": body.get("job_key") or f"{body.get('company', '')}-{body.get('title', '')}",
             "title": body.get("title"),
@@ -167,17 +244,87 @@ async def save_job(request: Request) -> dict[str, Any]:
         }
     if snapshot is None:
         return {"saved": False, "reason": "job_not_found"}
+
+    status_val = str(body.get("status") or "saved")
+    if status_val not in _ALLOWED_SAVED_STATUSES:
+        status_val = "saved"
+
+    if user_uuid is not None:
+        ctx = _db_scope(request)
+        if ctx is not None:
+            job_key = str(snapshot.get("job_key") or "")[:255]
+            raw_score = snapshot.get("score")
+            with ctx as db:
+                row = db.scalar(
+                    select(SavedJobORM).where(
+                        SavedJobORM.user_id == user_uuid,
+                        SavedJobORM.job_key == job_key,
+                    )
+                )
+                if row is None:
+                    row = SavedJobORM(
+                        user_id=user_uuid,
+                        job_key=job_key,
+                        title=snapshot.get("title"),
+                        company=snapshot.get("company"),
+                        location=snapshot.get("location"),
+                        job_url=snapshot.get("job_url"),
+                        source=snapshot.get("source"),
+                        score=Decimal(str(raw_score)) if raw_score is not None else None,
+                        tier=snapshot.get("tier"),
+                        status=status_val,
+                    )
+                    db.add(row)
+                else:
+                    row.status = status_val
+            return {
+                "saved": True,
+                "job": {**snapshot, "job_key": job_key, "status": status_val},
+            }
+
     entry = saved_job_store.add(session_id, snapshot)
-    status = body.get("status") if isinstance(body, dict) else None
-    if status and snapshot.get("job_key"):
-        saved_job_store.set_status(session_id, str(snapshot["job_key"]), str(status))
+    raw_status = body.get("status")
+    if raw_status and snapshot.get("job_key"):
+        saved_job_store.set_status(session_id, str(snapshot["job_key"]), str(raw_status))
         if entry:
-            entry["status"] = status
-    return {"saved": entry is not None or status is not None, "job": entry}
+            entry["status"] = raw_status
+    return {"saved": entry is not None or raw_status is not None, "job": entry}
 
 
 @router.get("/api/jobs/saved")
 async def list_saved(request: Request) -> dict[str, Any]:
+    from sqlalchemy import select
+
+    from app.db.models import SavedJobORM
+
+    settings = _settings(request)
+    user_uuid = _resolve_user_uuid(request, settings)
+    if user_uuid is not None:
+        ctx = _db_scope(request)
+        if ctx is not None:
+            with ctx as db:
+                rows = db.scalars(
+                    select(SavedJobORM)
+                    .where(SavedJobORM.user_id == user_uuid)
+                    .order_by(SavedJobORM.created_at.desc())
+                ).all()
+                jobs = [
+                    {
+                        "job_key": r.job_key,
+                        "title": r.title,
+                        "company": r.company,
+                        "location": r.location,
+                        "job_url": r.job_url,
+                        "source": r.source,
+                        "score": float(r.score) if r.score is not None else None,
+                        "tier": r.tier,
+                        "status": r.status,
+                    }
+                    for r in rows
+                ]
+            attention = sum(1 for j in jobs if j.get("status") == "saved")
+            return {"jobs": jobs, "attention": attention}
+
     session_id, session = _session(request)
     if not session_id or session is None:
         return {"jobs": [], "attention": 0}
@@ -188,6 +335,24 @@ async def list_saved(request: Request) -> dict[str, Any]:
 
 @router.delete("/api/jobs/saved/{job_key}")
 async def remove_saved(job_key: str, request: Request) -> dict[str, Any]:
+    from sqlalchemy import delete
+
+    from app.db.models import SavedJobORM
+
+    settings = _settings(request)
+    user_uuid = _resolve_user_uuid(request, settings)
+    if user_uuid is not None:
+        ctx = _db_scope(request)
+        if ctx is not None:
+            with ctx as db:
+                res = db.execute(
+                    delete(SavedJobORM).where(
+                        SavedJobORM.user_id == user_uuid,
+                        SavedJobORM.job_key == job_key,
+                    )
+                )
+                return {"removed": bool(res.rowcount and res.rowcount > 0)}
+
     sid, _sess = _session(request)
     removed = saved_job_store.remove(sid or "", job_key)
     return {"removed": removed}
@@ -195,12 +360,35 @@ async def remove_saved(job_key: str, request: Request) -> dict[str, Any]:
 
 @router.patch("/api/jobs/saved/{job_key}")
 async def update_saved_status(job_key: str, request: Request) -> dict[str, Any]:
-    sid, _sess = _session(request)
+    from sqlalchemy import select
+
+    from app.db.models import SavedJobORM
+
+    settings = _settings(request)
+    user_uuid = _resolve_user_uuid(request, settings)
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001
         body = {}
     status = str(body.get("status", ""))
+    if user_uuid is not None:
+        if status not in _ALLOWED_SAVED_STATUSES:
+            return {"updated": False}
+        ctx = _db_scope(request)
+        if ctx is not None:
+            with ctx as db:
+                row = db.scalar(
+                    select(SavedJobORM).where(
+                        SavedJobORM.user_id == user_uuid,
+                        SavedJobORM.job_key == job_key,
+                    )
+                )
+                if row is None:
+                    return {"updated": False}
+                row.status = status
+                return {"updated": True}
+
+    sid, _sess = _session(request)
     ok = saved_job_store.set_status(sid or "", job_key, status)
     return {"updated": ok}
 
@@ -324,20 +512,46 @@ async def save_llm_preferences(
     request: Request,
     session_id: Annotated[str, Query()] = "",
 ) -> dict[str, Any]:
+    from sqlalchemy import select
+
+    from app.db.models import UserLlmPreferenceORM
+
     settings = _settings(request)
+    user_uuid = _resolve_user_uuid(request, settings)
     try:
         body: Any = await request.json()
     except Exception:  # noqa: BLE001 - malformed body -> safe 400
         body = None
+    effective_sid = session_id or (str(user_uuid) if user_uuid else "")
     try:
         prefs = preference_store.save(
-            session_id, settings=settings, payload=body if isinstance(body, dict) else {}
+            effective_sid, settings=settings, payload=body if isinstance(body, dict) else {}
         )
     except PreferenceValidationError as exc:
         from fastapi import HTTPException
 
         raise HTTPException(status_code=400, detail={"code": exc.code,
                                                      "message": exc.message}) from None
+    if user_uuid is not None:
+        ctx = _db_scope(request)
+        if ctx is not None:
+            with ctx as db:
+                row = db.scalar(
+                    select(UserLlmPreferenceORM).where(UserLlmPreferenceORM.user_id == user_uuid)
+                )
+                if row is None:
+                    db.add(
+                        UserLlmPreferenceORM(
+                            user_id=user_uuid,
+                            routing_enabled=prefs.routing_enabled,
+                            preferred_provider=prefs.preferred_provider,
+                            fallback_providers=list(prefs.fallback_providers),
+                        )
+                    )
+                else:
+                    row.routing_enabled = prefs.routing_enabled
+                    row.preferred_provider = prefs.preferred_provider
+                    row.fallback_providers = list(prefs.fallback_providers)
     out = prefs.to_dict()
     out["saved"] = True
     return out
