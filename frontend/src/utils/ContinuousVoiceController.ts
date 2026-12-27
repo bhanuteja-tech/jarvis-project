@@ -174,6 +174,14 @@ export class ContinuousVoiceController {
     return this.currentAudioLevel
   }
 
+  /** Manually flush the current utterance (or force-start/stop capture). */
+  public sendNow(): void {
+    if (!this.isActive || this.sttMode !== 'server') return
+    if (this.isCapturingUtterance) {
+      this.finishUtteranceRecording()
+    }
+  }
+
   public updateDiagnosticData(data: Partial<VoiceDebugData>): void {
     Object.assign(this, data)
     this.notifySubscribers()
@@ -404,9 +412,9 @@ export class ContinuousVoiceController {
       }
       const source = this.audioCtx.createMediaStreamSource(this.micStream)
       this.analyser = this.audioCtx.createAnalyser()
-      this.analyser.fftSize = 256
+      this.analyser.fftSize = 512
       source.connect(this.analyser)
-      this.vadFreqData = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount))
+      this.vadFreqData = new Uint8Array(new ArrayBuffer(this.analyser.fftSize))
     } catch (err: any) {
       if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
         this.abortForError('Microphone permission is blocked. Allow mic access in browser settings.')
@@ -421,11 +429,12 @@ export class ContinuousVoiceController {
     this.isActive = true
     this.recognitionRunning = true
     this.generation = 1
-    this.noiseFloor = 0.015
+    this.noiseFloor = 0.005
+    this.interimTranscript = 'Speak now...'
     this.setState('LISTENING')
-    this.addEvent('SESSION_START', 'elevenlabs_scribe_vad')
+    this.addEvent('SESSION_START', 'elevenlabs_scribe_rms_vad')
 
-    // 40ms VAD polling loop
+    // 40ms time-domain RMS VAD polling loop
     this.vadTimer = setInterval(() => this.pollVadFrame(), 40)
     return true
   }
@@ -466,42 +475,43 @@ export class ContinuousVoiceController {
     if (!this.isActive || this.userExplicitlyStopped || !this.analyser || !this.vadFreqData) {
       return
     }
-    this.analyser.getByteFrequencyData(this.vadFreqData)
-    let sum = 0
-    for (let i = 0; i < this.vadFreqData.length; i++) sum += this.vadFreqData[i]
-    const avg = sum / this.vadFreqData.length / 255
-    this.currentAudioLevel = Math.min(1, avg * 3.2)
+    // TRUE time-domain RMS (fixes full-spectrum FFT average missing 300-3400Hz speech!)
+    this.analyser.getByteTimeDomainData(this.vadFreqData)
+    let sumSq = 0
+    for (let i = 0; i < this.vadFreqData.length; i++) {
+      const sample = (this.vadFreqData[i] - 128) / 128
+      sumSq += sample * sample
+    }
+    const rms = Math.sqrt(sumSq / this.vadFreqData.length)
+    // Scale for orb & UI mic bar visibility (normal speech ~0.03-0.2 -> 0.25-1.0)
+    this.currentAudioLevel = Math.min(1, rms * 8.0)
 
     // Never record Jarvis's own voice while speaking, uploading, or executing
-    if (
-      this.state !== 'LISTENING' &&
-      this.state !== 'TRANSCRIBING'
-    ) {
+    if (this.state !== 'LISTENING' && this.state !== 'TRANSCRIBING') {
       return
     }
     if (this.isUploadingUtterance) return
 
     const now = Date.now()
-    const speechThreshold = Math.max(0.032, this.noiseFloor * 2.4)
+    const speechThreshold = Math.max(0.014, Math.min(0.055, this.noiseFloor * 2.2))
 
     if (!this.isCapturingUtterance) {
-      // Gently adapt background noise floor during silence
-      if (avg < speechThreshold) {
-        this.noiseFloor = this.noiseFloor * 0.96 + avg * 0.04
+      if (rms < speechThreshold) {
+        this.noiseFloor = Math.max(0.002, this.noiseFloor * 0.96 + rms * 0.04)
         return
       }
       this.beginUtteranceRecording(now)
       return
     }
 
-    if (avg >= speechThreshold) {
+    if (rms >= speechThreshold * 0.85) {
       this.lastSpeechAt = now
     }
 
     const silenceMs = now - this.lastSpeechAt
     const durationMs = now - this.utteranceStartedAt
-    // Auto-submit after 950ms silence (if spoken >= 250ms) or hard cap 12s
-    if ((silenceMs >= 950 && durationMs >= 350) || durationMs >= 12000) {
+    // Auto-submit after 900ms silence (if utterance >= 350ms) or 12s max cap
+    if ((silenceMs >= 900 && durationMs >= 350) || durationMs >= 12000) {
       this.finishUtteranceRecording()
     }
   }
@@ -551,8 +561,8 @@ export class ContinuousVoiceController {
 
   private async uploadAndTranscribe(blob: Blob): Promise<void> {
     if (!this.isActive || this.userExplicitlyStopped) return
-    if (blob.size < 1800) {
-      // Ignore tiny accidental clicks/pops
+    if (blob.size < 400) {
+      // Ignore tiny accidental pops
       this.interimTranscript = ''
       if (this.state === 'TRANSCRIBING') this.setState('LISTENING')
       return

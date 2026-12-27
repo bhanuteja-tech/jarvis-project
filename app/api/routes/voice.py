@@ -121,10 +121,18 @@ async def speech_to_text(
         )
 
     data = resp.json()
+    transcript = str(data.get("text") or "").strip()
+    dur = float(data.get("audio_duration_secs") or 0.0)
+    logger.info(
+        "Voice STT ok bytes=%d chars=%d dur=%.2fs",
+        len(audio_bytes),
+        len(transcript),
+        dur,
+    )
     return {
-        "text": str(data.get("text") or "").strip(),
+        "text": transcript,
         "language_code": str(data.get("language_code") or "en"),
-        "audio_duration_secs": float(data.get("audio_duration_secs") or 0.0),
+        "audio_duration_secs": dur,
         "provider": "elevenlabs_scribe",
     }
 

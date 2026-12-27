@@ -96,6 +96,8 @@ export function AICore() {
   const [voiceState, setVoiceState] = useState<VoiceSessionState>('IDLE')
   const [isVoiceActive, setIsVoiceActive] = useState<boolean>(false)
   const [voiceError, setVoiceError] = useState<string | null>(null)
+  const [liveTranscript, setLiveTranscript] = useState<string>('')
+  const [micLevel, setMicLevel] = useState<number>(0)
 
   useEffect(() => {
     const unsub = continuousVoiceController.subscribeDebug((debug) => {
@@ -104,9 +106,22 @@ export function AICore() {
       // previously `state !== 'IDLE'` froze the button on "Stop Voice" after ERROR/ENDED!
       setIsVoiceActive(debug.isActive)
       setVoiceError(debug.errorMessage || null)
+      setLiveTranscript(debug.interimTranscript || debug.currentTranscript || '')
     })
     return unsub
   }, [])
+
+  // Poll shared mic RMS for the live bar while voice is active (zero extra mic handles)
+  useEffect(() => {
+    if (!isVoiceActive) {
+      setMicLevel(0)
+      return
+    }
+    const timer = setInterval(() => {
+      setMicLevel(continuousVoiceController.getAudioLevel())
+    }, 60)
+    return () => clearInterval(timer)
+  }, [isVoiceActive])
 
   const rawState = isVoiceActive
     ? voiceState.toLowerCase()
@@ -193,8 +208,23 @@ export function AICore() {
       />
 
       {/* Friendly Live Prompt / Helper Copy (never truncated) */}
-      <div className="space-y-1.5 max-w-[260px]">
+      <div className="space-y-2 max-w-[260px] w-full">
         <p className="text-xs text-jarvis-light/90 leading-relaxed">{cfg.note}</p>
+        {isVoiceActive && (
+          <div className="space-y-1">
+            <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-[width] duration-75"
+                style={{ width: `${Math.max(4, Math.round(micLevel * 100))}%` }}
+              />
+            </div>
+            {liveTranscript && (
+              <p className="text-[11px] text-cyan-200/90 font-mono truncate" title={liveTranscript}>
+                {liveTranscript}
+              </p>
+            )}
+          </div>
+        )}
         {voiceError && (
           <p className="text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-2.5 py-1.5 leading-snug">
             {voiceError}
@@ -203,7 +233,7 @@ export function AICore() {
       </div>
 
       {/* Tactile Voice Controls */}
-      <div className="flex items-center justify-center gap-2">
+      <div className="flex flex-wrap items-center justify-center gap-2">
         <button
           type="button"
           onClick={() => {
@@ -219,6 +249,16 @@ export function AICore() {
           {isVoiceActive ? <MicOff size={13} /> : <Mic size={13} />}
           <span>{isVoiceActive ? 'Stop Voice' : 'Talk to JARVIS'}</span>
         </button>
+
+        {isVoiceActive && voiceState === 'TRANSCRIBING' && (
+          <button
+            type="button"
+            onClick={() => continuousVoiceController.sendNow()}
+            className="inline-flex items-center gap-1 px-3 py-2 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 hover:bg-emerald-500/25 transition-all cursor-pointer"
+          >
+            <span>Send Now</span>
+          </button>
+        )}
 
         {voiceState === 'SPEAKING' && (
           <button
