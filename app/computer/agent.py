@@ -982,6 +982,15 @@ class LLMComputerAgent:
                 chan_raw = m_yt_chan_top.group(1).strip().strip("'\"")
                 if chan_raw.startswith("@") or re.fullmatch(r"[A-Za-z0-9._-]{2,50}", chan_raw):
                     handle = chan_raw.lstrip("@")
+                    from app.desktop.playwright_youtube import playwright_available
+
+                    if playwright_available():
+                        return {
+                            "decision": "tool_call",
+                            "thought": f"Opening YouTube channel @{handle} via Playwright.",
+                            "tool": "open_youtube_channel",
+                            "arguments": {"channel": handle},
+                        }
                     return {
                         "decision": "tool_call",
                         "thought": f"Opening YouTube channel @{handle}.",
@@ -1288,19 +1297,52 @@ class LLMComputerAgent:
                 "arguments": {"key": "j"},
             }
 
-        # Truthful video quality handler — never fabricate 1080p/4K success without DOM/Vision
+        # Video quality handler: real Playwright DOM switch when available,
+        # otherwise truthful guidance (never fabricates 1080p/4K success).
         m_qual = re.search(r"\b(?:quality|resolution|play\s+in)\b.*?\b(4k|2160p|1440p|1080p|720p|480p|360p)\b", g)
         if m_qual:
-            req_q = m_qual.group(1).upper()
+            req_q = m_qual.group(1).lower()
+            from app.desktop.playwright_youtube import playwright_available
+
+            if playwright_available():
+                return {
+                    "decision": "tool_call",
+                    "thought": f"Switching YouTube video quality to {req_q} via player Settings menu.",
+                    "tool": "set_video_quality",
+                    "arguments": {"quality": req_q},
+                }
             return {
                 "decision": "ask_user",
-                "thought": f"Cannot verify YouTube player resolution change to {req_q} without Playwright DOM or Vision control.",
+                "thought": f"Cannot verify YouTube player resolution change to {req_q.upper()} without Playwright DOM or Vision control.",
                 "question": (
-                    f"I can't verify switching YouTube quality to {req_q} yet because Playwright isn't "
-                    "installed and no vision API key is set. To enable exact 1080p/4K player control, "
-                    "install `pip install -e \".[browser]\"` + `playwright install chromium`, or add "
-                    "`GEMINI_API_KEY` (or pull `llama3.2-vision` in Ollama) so I can click the player Settings gear safely."
+                    f"I can't verify switching YouTube quality to {req_q.upper()} yet because Playwright isn't "
+                    "installed. Install `pip install -e \".[browser]\"` + `playwright install chromium`."
                 ),
+            }
+
+        if g in {"list videos", "list courses", "show videos", "what videos are here", "extract page items"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Extracting visible videos/courses from the current browser page.",
+                "tool": "extract_page_items",
+                "arguments": {"max_items": 10},
+            }
+
+        if g in {
+            "describe screen",
+            "describe my screen",
+            "what is on my screen",
+            "whats on my screen",
+            "read my screen",
+            "analyze screen",
+            "explain screen",
+            "explain my screen",
+        }:
+            return {
+                "decision": "tool_call",
+                "thought": "Capturing screen and analyzing locally via Ollama vision (minicpm-v4.6).",
+                "tool": "describe_screen",
+                "arguments": {"prompt": clean_goal, "include_som": True, "privacy_mode": "local_only"},
             }
 
         # Phase A fast deterministic system & OS commands (<1ms, zero LLM calls)
@@ -2314,6 +2356,10 @@ class LLMComputerAgent:
             "set_toggle",
             "read_ui_text",
             "capture_screen_frame",
+            "describe_screen",
+            "set_video_quality",
+            "extract_page_items",
+            "open_youtube_channel",
         }:
             msg = str(last_act.result.get("message") or f"{last_act.tool} completed.")
             if last_act.tool == "list_windows":
@@ -3375,6 +3421,73 @@ class LLMComputerAgent:
             res.pop("frame", None)
             return res
 
+        # Local Ollama vision (minicpm-v4.6) / hybrid privacy-guarded screen understanding.
+        if tool_name == "describe_screen":
+            from app.desktop.accessibility import default_accessibility_provider
+            from app.desktop.screen_observer import default_screen_observer
+            from app.llm.vision_provider import analyze_with_privacy_policy
+
+            som_elems = None
+            compact_ui = None
+            if arguments.get("include_som"):
+                som_elems = [
+                    e.to_dict() for e in default_accessibility_provider._last_elements.values()
+                ] or None
+                compact_ui = [
+                    e.format_compact() for e in default_accessibility_provider._last_elements.values()
+                ] or None
+            cap = default_screen_observer.capture_frame_in_memory(
+                som_elements=som_elems,
+                current_url=self.state.current_url,
+            )
+            if not cap.get("success") or cap.get("frame") is None:
+                cap.pop("frame", None)
+                return cap
+            live_ctrl = getattr(self, "live_control", None)
+            pref_mode = (
+                live_ctrl.preferences.privacy_mode
+                if live_ctrl is not None
+                else "local_only"
+            )
+            p_mode = str(arguments.get("privacy_mode") or pref_mode)
+            vis = await analyze_with_privacy_policy(
+                jpeg_bytes=cap["frame"].jpeg_bytes,
+                prompt=str(arguments.get("prompt") or "Describe what is currently on screen."),
+                privacy_mode=p_mode,
+                ui_elements=compact_ui,
+            )
+            if not vis.get("success"):
+                return {
+                    "success": False,
+                    "action": "describe_screen",
+                    "error": vis.get("error", "vision_failed"),
+                    "message": f"Vision analysis failed ({vis.get('model', 'ollama')}): {vis.get('error', 'unknown error')}",
+                }
+            return {
+                "success": True,
+                "action": "describe_screen",
+                "provider": vis.get("provider"),
+                "model": vis.get("model"),
+                "text": vis.get("text"),
+                "message": vis.get("text"),
+            }
+
+        # Playwright DOM YouTube quality, channel, and page item extraction.
+        if tool_name in {"set_video_quality", "extract_page_items", "open_youtube_channel"}:
+            from app.desktop.playwright_youtube import default_playwright_controller
+
+            if tool_name == "set_video_quality":
+                return await default_playwright_controller.set_youtube_quality(
+                    str(arguments.get("quality", "1080p"))
+                )
+            if tool_name == "extract_page_items":
+                return await default_playwright_controller.extract_page_items(
+                    max_items=int(arguments.get("max_items", 10))
+                )
+            return await default_playwright_controller.open_youtube_channel(
+                str(arguments.get("channel", ""))
+            )
+
         return {
             "success": False,
             "error": f"Tool '{tool_name}' not implemented in harness dispatcher.",
@@ -3738,7 +3851,7 @@ class LLMComputerAgent:
                 if m_u:
                     fresh_url = m_u.group(0).rstrip(".,;")
             h_det_url = harness_result.get("details", {}).get("url")
-            h_url = fresh_url or harness_result.get("url") or h_det_url
+            h_url = fresh_url or harness_result.get("url") or h_det_url or self.state.current_url
             if h_url:
                 effective_obs["current_url"] = h_url
                 effective_obs["browser_url"] = h_url

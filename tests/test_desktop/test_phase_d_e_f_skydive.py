@@ -229,13 +229,23 @@ def test_live_qa_regressions_scroll_apps_github_and_video_quality() -> None:
     gh_search = agent._system0_deterministic_decision("search FastAPI on GitHub")
     assert gh_search["tool"] == "browser_search"
     assert gh_search["arguments"] == {"query": "FastAPI", "site": "github"}
-    yt_chan = agent._system0_deterministic_decision("open youtube channel Fireship")
-    assert yt_chan["tool"] == "browser_navigate"
-    assert yt_chan["arguments"]["url"] == "https://www.youtube.com/@Fireship"
-    # Truthful quality guard never claims 1080p/4K success without DOM/Vision
-    qual = agent._system0_deterministic_decision("set video quality to 1080p")
-    assert qual["decision"] == "ask_user"
-    assert "1080P" in qual["question"].upper()
+    from unittest.mock import patch
+
+    with patch("app.desktop.playwright_youtube.playwright_available", return_value=False):
+        yt_chan = agent._system0_deterministic_decision("open youtube channel Fireship")
+        assert yt_chan["tool"] == "browser_navigate"
+        assert yt_chan["arguments"]["url"] == "https://www.youtube.com/@Fireship"
+        qual = agent._system0_deterministic_decision("set video quality to 1080p")
+        assert qual["decision"] == "ask_user"
+        assert "1080P" in qual["question"].upper()
+
+    with patch("app.desktop.playwright_youtube.playwright_available", return_value=True):
+        yt_chan_pw = agent._system0_deterministic_decision("open youtube channel Fireship")
+        assert yt_chan_pw["tool"] == "open_youtube_channel"
+        assert yt_chan_pw["arguments"]["channel"] == "Fireship"
+        qual_pw = agent._system0_deterministic_decision("set video quality to 1080p")
+        assert qual_pw["tool"] == "set_video_quality"
+        assert qual_pw["arguments"]["quality"] == "1080p"
     assert agent._system0_deterministic_decision("pause video")["arguments"] == {"key": "k"}
 
     # Ensure browser_search forwards `site` (not silently dropping it to Google)

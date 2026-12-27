@@ -172,6 +172,38 @@ async def _handle_ws_connection(websocket: WebSocket, *, forced_domain: str | No
 
     # Step 4: Register jarvis_agent connection if requested via query params
     req_device_id = websocket.query_params.get("device_id")
+    req_device_cred = (
+        websocket.headers.get("x-device-credential")
+        or websocket.query_params.get("device_credential")
+    )
+    if is_agent and req_device_cred:
+        if not req_device_id:
+            await websocket.close(code=1008, reason="device_id required with device_credential")
+            return
+        from app.api.routes.devices import verify_device_credential
+        from app.db.session import get_session_factory
+
+        factory = getattr(getattr(websocket, "app", None), "state", None)
+        db_factory = getattr(factory, "db_session_factory", None) if factory else None
+        if db_factory is None:
+            db_factory = get_session_factory()
+        with db_factory() as db:
+            verified_dev = verify_device_credential(
+                db,
+                user_id=user_id,
+                device_id=req_device_id,
+                credential=req_device_cred,
+            )
+        if verified_dev is None:
+            logger.warning(
+                "ws rejected: invalid or revoked device credential for device=%s user=%s",
+                req_device_id,
+                user_id,
+                extra={"source": "jarvis"},
+            )
+            await websocket.close(code=1008, reason="Invalid or revoked device credential")
+            return
+
     ctx = getattr(session, "session_context", None)
     if is_agent and ctx:
         existing_ws = getattr(ctx, "agent_ws", None)

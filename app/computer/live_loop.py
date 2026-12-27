@@ -32,6 +32,8 @@ READ_ONLY_TEACH_TOOLS = frozenset({
     "inspect_ui",
     "read_ui_text",
     "capture_screen_frame",
+    "describe_screen",
+    "extract_page_items",
     "list_windows",
     "list_directory",
     "count_directory_items",

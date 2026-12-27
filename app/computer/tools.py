@@ -946,6 +946,56 @@ COMPUTER_TOOL_DEFINITIONS: list[ComputerToolDefinition] = [
         side_effect_level=SideEffectLevel.READ_ONLY,
         verification_strategy="tool_success",
     ),
+    ComputerToolDefinition(
+        name="describe_screen",
+        description="Capture the current screen in memory and describe/answer questions using local Ollama vision (minicpm-v4.6) or configured cloud vision. Sensitive screens are blocked automatically.",
+        parameters={
+            "prompt": {"type": "string", "description": "Question to answer about what is visible on screen."},
+            "include_som": {"type": "boolean", "description": "Include numbered Set-of-Mark boxes from UIA snapshot."},
+            "privacy_mode": {
+                "type": "string",
+                "enum": ["local_only", "hybrid", "cloud_fast"],
+                "description": "Vision privacy mode (defaults to session preference or local Ollama).",
+            },
+        },
+        required_parameters=[],
+        risk_level="low",
+        side_effect_level=SideEffectLevel.READ_ONLY,
+        verification_strategy="tool_success",
+    ),
+    ComputerToolDefinition(
+        name="set_video_quality",
+        description="Switch YouTube player resolution (e.g. '2160p', '4K', '1440p', '1080p', '720p') via Playwright DOM Settings menu and report the actual selected option.",
+        parameters={
+            "quality": {"type": "string", "description": "Target resolution such as '1080p', '4K', '2160p', '720p'."},
+        },
+        required_parameters=["quality"],
+        risk_level="low",
+        side_effect_level=SideEffectLevel.REVERSIBLE,
+        verification_strategy="tool_success",
+    ),
+    ComputerToolDefinition(
+        name="extract_page_items",
+        description="Extract visible videos, courses, or links from the active Playwright browser page with ordinal numbers.",
+        parameters={
+            "max_items": {"type": "integer", "description": "Maximum number of items to extract (1..30)."},
+        },
+        required_parameters=[],
+        risk_level="low",
+        side_effect_level=SideEffectLevel.READ_ONLY,
+        verification_strategy="tool_success",
+    ),
+    ComputerToolDefinition(
+        name="open_youtube_channel",
+        description="Open a YouTube channel in Playwright Chromium and list its latest videos/courses.",
+        parameters={
+            "channel": {"type": "string", "description": "YouTube channel handle (e.g. 'Fireship', '@3Blue1Brown')."},
+        },
+        required_parameters=["channel"],
+        risk_level="low",
+        side_effect_level=SideEffectLevel.REVERSIBLE,
+        verification_strategy="tool_success",
+    ),
 ]
 
 COMPUTER_TOOLS_BY_NAME: dict[str, ComputerToolDefinition] = {
