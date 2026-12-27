@@ -140,7 +140,6 @@ class FileSystemController:
         if not target_dir or not target_dir.is_dir():
             target_dir = get_actual_desktop_path()
 
-        clean_q = (query or "").strip().lower()
         matches: list[dict[str, Any]] = []
         dir_name = "Desktop" if "desktop" in target_dir.name.lower() else target_dir.name
 

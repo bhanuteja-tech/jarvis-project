@@ -552,7 +552,8 @@ class TestGemini:
         assert text == "Gemini response"
         req = seen["req"]
         assert "generateContent" in req.url.path
-        assert b"key=" in req.url.query
+        assert b"key=" not in req.url.query
+        assert req.headers.get("x-goog-api-key") == "test-key"
 
     async def test_streaming(self) -> None:
         deltas = ["Hel", "lo"]

@@ -1353,6 +1353,14 @@ class LLMComputerAgent:
                 }
             return None
 
+        # 1b. Never hijack ordinal media/browser/result references ("open the third video")!
+        if re.search(
+            r"\b(?:first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|last|next|previous)\s+"
+            r"(?:video|videos|result|results|link|item|song|one|tab|channel|account)\b",
+            g,
+        ) or g.endswith((" video", " videos", " channel", " account", " profile", " result")):
+            return None
+
         # 2. Match explicit "<verb> <file> in [windows] [file] explorer"
         m_in_explorer = re.match(
             r"^(open|launch|show|reveal|locate|highlight|find)\s+"
@@ -4385,26 +4393,6 @@ class LLMComputerAgent:
             identifier = str(arguments.get("identifier") or "").strip().lower()
             return self._close_browser_tab(identifier)
 
-        if tool_name == "reveal_in_explorer":
-            if harness_result.get("success"):
-                return VerificationResult(
-                    success=True,
-                    confidence=0.95,
-                    reason=str(harness_result.get("message") or "Revealed file in File Explorer."),
-                    details=harness_result,
-                    task_id=task_id,
-                    generation=generation,
-                    evidence={"path": harness_result.get("path")},
-                )
-            return VerificationResult(
-                success=False,
-                confidence=0.0,
-                reason=str(harness_result.get("message") or "Could not reveal file."),
-                details=harness_result,
-                task_id=task_id,
-                generation=generation,
-            )
-
         if tool_name == "open_youtube_video":
             query = str(arguments.get("query") or "").strip()
             return await self._open_top_youtube_video(query)
@@ -4526,47 +4514,6 @@ class LLMComputerAgent:
                 if res_dict.get("needs_user_input") and res_dict.get("pending_prompt"):
                     self._current_session.pending_prompt = res_dict["pending_prompt"]
             return res_dict
-
-        if tool_name == "reveal_in_explorer":
-            if harness_result.get("success"):
-                return VerificationResult(
-                    success=True,
-                    confidence=0.95,
-                    reason=str(harness_result.get("message") or "Revealed file in File Explorer."),
-                    details=harness_result,
-                    task_id=task_id,
-                    generation=generation,
-                    evidence={"path": harness_result.get("path")},
-                )
-            return VerificationResult(
-                success=False,
-                confidence=0.0,
-                reason=str(harness_result.get("message") or "Could not reveal file."),
-                details=harness_result,
-                task_id=task_id,
-                generation=generation,
-            )
-
-        if tool_name == "open_youtube_video":
-            vid_url = str(harness_result.get("url") or "")
-            if harness_result.get("success") and "youtube.com/watch?v=" in vid_url:
-                return VerificationResult(
-                    success=True,
-                    confidence=0.95,
-                    reason=f"Opened video '{harness_result.get('title') or vid_url}'",
-                    details=harness_result,
-                    task_id=task_id,
-                    generation=generation,
-                    evidence={"url": vid_url, "video_id": harness_result.get("video_id")},
-                )
-            return VerificationResult(
-                success=False,
-                confidence=0.0,
-                reason=str(harness_result.get("message") or "Could not open a YouTube video."),
-                details=harness_result,
-                task_id=task_id,
-                generation=generation,
-            )
 
         if tool_name == "browser_search":
             query = arguments.get("query", "")
