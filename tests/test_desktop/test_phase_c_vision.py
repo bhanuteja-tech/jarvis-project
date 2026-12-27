@@ -5,7 +5,6 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from PIL import Image
 
 from app.computer.agent import LLMComputerAgent
 from app.computer.tools import COMPUTER_TOOLS_BY_NAME
@@ -44,6 +43,7 @@ def test_sensitive_screen_guard_blocks_passwords_auth_and_banking() -> None:
 
 
 def test_frame_diff_detects_identical_vs_changed_frames() -> None:
+    Image = pytest.importorskip("PIL.Image")
     img_a = Image.new("L", (160, 90), color=20)
     img_b = Image.new("L", (160, 90), color=20)
     img_c = Image.new("L", (160, 90), color=200)
@@ -59,6 +59,7 @@ def test_frame_diff_detects_identical_vs_changed_frames() -> None:
 
 
 def test_set_of_mark_overlay_annotates_copy_without_mutating_original() -> None:
+    Image = pytest.importorskip("PIL.Image")
     base = Image.new("RGB", (400, 300), color=(0, 0, 0))
     elements = [{"id": 1, "rect": [50, 50, 150, 100]}]
     out = draw_set_of_mark_overlay(base, elements)

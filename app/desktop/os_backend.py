@@ -163,6 +163,19 @@ def is_protected_path(path: str | Path) -> tuple[bool, str | None]:
     if ".." in raw.replace("\\", "/").split("/"):
         return True, "Path traversal ('..') is not allowed."
 
+    # Check Windows roots against normalized raw string first so Linux servers
+    # validating paths for paired Windows agents still fail closed.
+    raw_win_lower = raw.replace("/", "\\").lower()
+    for win_root in _PROTECTED_WINDOWS_ROOTS:
+        if raw_win_lower == win_root or raw_win_lower.startswith(win_root + "\\"):
+            return True, f"Protected system path blocked: {raw}"
+
+    raw_parts_lower = {p.lower() for p in raw.replace("\\", "/").split("/") if p}
+    raw_hit = raw_parts_lower.intersection(_SENSITIVE_NAMES)
+    if raw_hit:
+        name = sorted(raw_hit)[0]
+        return True, f"Sensitive file or directory blocked: '{name}'."
+
     try:
         resolved = Path(raw).expanduser().resolve()
     except (OSError, ValueError) as exc:

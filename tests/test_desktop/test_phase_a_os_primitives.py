@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
 
 from app.computer.agent import LLMComputerAgent
 from app.computer.context import TypedContext
@@ -126,7 +129,9 @@ def test_input_controller_respects_cancel_check() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_system_status_and_clipboard_secret_redaction() -> None:
+def test_system_status_and_clipboard_secret_redaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
     sc = SystemController()
     status = sc.get_system_status()
     assert status["success"] is True
@@ -134,17 +139,25 @@ def test_system_status_and_clipboard_secret_redaction() -> None:
     assert "RAM" in status["message"]
     assert isinstance(status["monitors"], list) and len(status["monitors"]) >= 1
 
-    with patch("pyperclip.paste", return_value="sk-1234567890abcdefghijklmnop"):
-        clip = sc.clipboard_read()
-        assert clip["success"] is True
-        assert clip["redacted"] is True
-        assert "sk-123456" not in clip["text"]
+    monkeypatch.setitem(
+        sys.modules,
+        "pyperclip",
+        SimpleNamespace(paste=lambda: "sk-1234567890abcdefghijklmnop"),
+    )
+    clip = sc.clipboard_read()
+    assert clip["success"] is True
+    assert clip["redacted"] is True
+    assert "sk-123456" not in clip["text"]
 
-    with patch("pyperclip.paste", return_value="hello world"):
-        clip2 = sc.clipboard_read()
-        assert clip2["success"] is True
-        assert clip2["redacted"] is False
-        assert clip2["text"] == "hello world"
+    monkeypatch.setitem(
+        sys.modules,
+        "pyperclip",
+        SimpleNamespace(paste=lambda: "hello world"),
+    )
+    clip2 = sc.clipboard_read()
+    assert clip2["success"] is True
+    assert clip2["redacted"] is False
+    assert clip2["text"] == "hello world"
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +165,9 @@ def test_system_status_and_clipboard_secret_redaction() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_filesystem_safe_crud_and_recycle_bin(tmp_path: Path) -> None:
+def test_filesystem_safe_crud_and_recycle_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
     fs = FileSystemController()
 
     folder = tmp_path / "jarvis_demo"
@@ -194,11 +209,12 @@ def test_filesystem_safe_crud_and_recycle_bin(tmp_path: Path) -> None:
     assert not renamed.exists()
 
     # Trash uses send2trash (never silent unlink)
-    with patch("send2trash.send2trash") as mock_trash:
-        res_trash = fs.trash_path(str(sub2 / "renamed.txt"))
-        assert res_trash["success"] is True
-        assert res_trash["recoverable"] is True
-        mock_trash.assert_called_once()
+    mock_trash = MagicMock()
+    monkeypatch.setitem(sys.modules, "send2trash", SimpleNamespace(send2trash=mock_trash))
+    res_trash = fs.trash_path(str(sub2 / "renamed.txt"))
+    assert res_trash["success"] is True
+    assert res_trash["recoverable"] is True
+    mock_trash.assert_called_once()
 
 
 # ---------------------------------------------------------------------------

@@ -31,6 +31,7 @@ try:
 except ImportError:
     Image = None  # type: ignore[assignment]
     ImageChops = None  # type: ignore[assignment]
+    ImageDraw = None  # type: ignore[assignment]
     ImageGrab = None  # type: ignore[assignment]
 
 
