@@ -157,7 +157,7 @@ class GeminiComputerUseProvider:
         }
 
         endpoint = f"/v1beta/models/{self.model_name}:generateContent"
-        url = f"{self._base_url}{endpoint}?key={self._api_key}"
+        url = f"{self._base_url}{endpoint}"
 
         try:
             async with httpx.AsyncClient(
@@ -166,7 +166,10 @@ class GeminiComputerUseProvider:
             ) as client:
                 response = await client.post(
                     url,
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": self._api_key,
+                    },
                     json=payload,
                 )
         except httpx.TimeoutException as exc:
@@ -210,14 +213,13 @@ class GeminiComputerUseProvider:
                 except Exception:
                     pass
 
-                # If text contains a completion response
-                completion_tokens = ("done", "completed", "opened", "searched", "finished")
-                if any(w in text.lower() for w in completion_tokens):
-                    return {
-                        "decision": "complete",
-                        "response": text,
-                        "thought": "Gemini indicated task completion.",
-                    }
+                # Any direct natural-language reply from Gemini (including Telugu/Hindi/
+                # casual chat) should be delivered verbatim instead of discarded!
+                return {
+                    "decision": "complete",
+                    "response": text,
+                    "thought": "Gemini responded directly.",
+                }
 
         return {
             "decision": "ask_user",

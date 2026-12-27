@@ -504,14 +504,14 @@ def test_open_file_remembers_previous_folder_context(tmp_path, monkeypatch) -> N
     d_exp = agent._system0_deterministic_decision("Open final resume in music folder.")
     assert d_exp is not None
     assert d_exp["tool"] == "open_file"
-    assert Path(d_exp["arguments"]["path"]) == resume_music
+    assert Path(d_exp["arguments"]["path"]) == resume_music.resolve()
 
     # Remembered previous folder context ("Music" opened earlier -> picks Music over Desktop!)
     agent.typed_context.last_opened_folder = "Music"
     d_ctx = agent._system0_deterministic_decision("Open final resume.")
     assert d_ctx is not None
     assert d_ctx["tool"] == "open_file"
-    assert Path(d_ctx["arguments"]["path"]) == resume_music
+    assert Path(d_ctx["arguments"]["path"]) == resume_music.resolve()
 
     # Must truthfully report when an explicit folder lacks the requested file
     d_miss = agent._system0_deterministic_decision("Open nonexistent doc in music folder.")
@@ -522,3 +522,304 @@ def test_open_file_remembers_previous_folder_context(tmp_path, monkeypatch) -> N
     # Must never hijack normal app/site commands
     d_yt = agent._system0_deterministic_decision("Open YouTube.")
     assert d_yt is not None and d_yt["tool"] == "browser_navigate"
+
+
+def test_youtube_compound_search_and_open_video_does_not_swallow_clause() -> None:
+    from app.computer.agent import ActionRecord, LLMComputerAgent
+
+    agent = LLMComputerAgent()
+    goal = "open youtube and search for llm evals and open a video on that"
+
+    # Step 1: YouTube not open yet -> navigate to YouTube
+    d1 = agent._system0_deterministic_decision(goal, turn_actions=[])
+    assert d1 is not None and d1["tool"] == "browser_navigate"
+
+    # Step 2: YouTube open -> search ONLY "llm evals" (must NOT include "and open a video on that"!)
+    t1 = [
+        ActionRecord(
+            step_id="s1",
+            tool="browser_navigate",
+            arguments={"url": "https://www.youtube.com"},
+            result={"success": True},
+            observation={},
+            verified=True,
+        )
+    ]
+    d2 = agent._system0_deterministic_decision(goal, turn_actions=t1)
+    assert d2 is not None and d2["tool"] == "browser_search"
+    assert d2["arguments"] == {"query": "llm evals", "site": "youtube"}
+
+    # Step 3: Search done -> must open a real video (NOT stop early and claim complete!)
+    t2 = t1 + [
+        ActionRecord(
+            step_id="s2",
+            tool="browser_search",
+            arguments={"query": "llm evals", "site": "youtube"},
+            result={"success": True},
+            observation={},
+            verified=True,
+        )
+    ]
+    d3 = agent._system0_deterministic_decision(goal, turn_actions=t2)
+    assert d3 is not None and d3["tool"] == "open_youtube_video"
+    assert d3["arguments"] == {"query": "llm evals"}
+    assert agent._check_turn_completion(t2, user_goal=goal) is None
+
+    # Step 4a: Video opened -> truthfully report exact video title
+    t3_ok = t2 + [
+        ActionRecord(
+            step_id="s3",
+            tool="open_youtube_video",
+            arguments={"query": "llm evals"},
+            result={"success": True, "title": "LLM Evals Explained"},
+            observation={},
+            verified=True,
+        )
+    ]
+    d4_ok = agent._system0_deterministic_decision(goal, turn_actions=t3_ok)
+    assert d4_ok is not None and d4_ok["decision"] == "complete"
+    assert "LLM Evals Explained" in d4_ok["response"]
+
+    # Step 4b: Video open failed -> truthfully admit it failed (zero false success!)
+    t3_fail = t2 + [
+        ActionRecord(
+            step_id="s3",
+            tool="open_youtube_video",
+            arguments={"query": "llm evals"},
+            result={"success": False},
+            observation={},
+            verified=False,
+        )
+    ]
+    d4_fail = agent._system0_deterministic_decision(goal, turn_actions=t3_fail)
+    assert d4_fail is not None and d4_fail["decision"] == "complete"
+    assert "couldn't" in d4_fail["response"].lower()
+
+
+def test_gemini_client_sends_key_in_header_not_url() -> None:
+    import asyncio
+
+    import httpx
+
+    from app.config.settings import Settings
+    from app.llm.gemini import GeminiClient
+
+    seen: dict[str, str] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen["url"] = str(req.url)
+        seen["header"] = req.headers.get("x-goog-api-key", "")
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "OK"}]}}]},
+        )
+
+    client = GeminiClient(
+        Settings(gemini_api_key="test-secret-gem-key", gemini_model="gemini-3.1-flash-lite"),
+        transport=httpx.MockTransport(handler),
+    )
+    out = asyncio.run(client.generate(system_prompt="s", user_prompt="u"))
+    assert out == "OK"
+    assert "test-secret-gem-key" not in seen["url"]
+    assert "key=" not in seen["url"]
+    assert seen["header"] == "test-secret-gem-key"
+
+
+def test_gemini_computer_use_preserves_multilingual_chat_reply() -> None:
+    import asyncio
+
+    import httpx
+
+    from app.config.settings import Settings
+    from app.llm.gemini_computer_use import GeminiComputerUseProvider
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert "key=" not in str(req.url)
+        assert req.headers.get("x-goog-api-key") == "test-key"
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "Nenu ikkade unnanu, cheppu em cheyyali!"}
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    prov = GeminiComputerUseProvider(
+        Settings(gemini_api_key="test-key", gemini_model="gemini-3.1-flash-lite"),
+        transport=httpx.MockTransport(handler),
+    )
+    res = asyncio.run(
+        prov.decide_action(
+            goal="Em chestunnav ra",
+            observation={},
+            context_payload={},
+            tools=[],
+        )
+    )
+    assert res["decision"] == "complete"
+    assert "ikkade unnanu" in res["response"]
+
+
+def test_compound_folder_and_file_intents_and_correction_prefix(tmp_path, monkeypatch) -> None:
+    from pathlib import Path
+
+    from app.computer.agent import ActionRecord, LLMComputerAgent
+
+    fake_home = tmp_path / "home"
+    (fake_home / "Desktop").mkdir(parents=True)
+    music_dir = fake_home / "Music"
+    music_dir.mkdir(parents=True)
+    resume = music_dir / "Final Resume.pdf"
+    resume.write_bytes(b"%PDF-1.4")
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    agent = LLMComputerAgent()
+
+    # Exact screenshot prompt #1
+    g1 = "open desktop and open music folder and open final resume in it"
+    d1 = agent._system0_deterministic_decision(g1, turn_actions=[])
+    assert d1 is not None and d1["tool"] == "open_folder" and d1["arguments"] == {"path": "Desktop"}
+
+    a1 = [
+        ActionRecord(
+            step_id="s1",
+            tool="open_folder",
+            arguments={"path": "Desktop"},
+            result={"success": True},
+            observation={},
+            verified=True,
+        )
+    ]
+    assert agent._check_turn_completion(a1, user_goal=g1) is None
+    d2 = agent._system0_deterministic_decision(g1, turn_actions=a1)
+    assert d2 is not None and d2["tool"] == "open_folder" and d2["arguments"] == {"path": "Music"}
+
+    a2 = a1 + [
+        ActionRecord(
+            step_id="s2",
+            tool="open_folder",
+            arguments={"path": "Music"},
+            result={"success": True},
+            observation={},
+            verified=True,
+        )
+    ]
+    assert agent._check_turn_completion(a2, user_goal=g1) is None
+    d3 = agent._system0_deterministic_decision(g1, turn_actions=a2)
+    assert d3 is not None and d3["tool"] == "open_file"
+    assert Path(d3["arguments"]["path"]) == resume
+
+    a3 = a2 + [
+        ActionRecord(
+            step_id="s3",
+            tool="open_file",
+            arguments={"path": str(resume)},
+            result={"success": True},
+            observation={},
+            verified=True,
+        )
+    ]
+    d4 = agent._system0_deterministic_decision(g1, turn_actions=a3)
+    assert d4 is not None and d4["decision"] == "complete"
+    assert "Desktop" in d4["response"] and "Music" in d4["response"]
+    assert "Final Resume.pdf" in d4["response"]
+
+    # Exact screenshot prompt #2 (correction prefix "i told to ...")
+    g2 = "i told to open music folder and open final resume in it"
+    c1 = agent._system0_deterministic_decision(g2, turn_actions=[])
+    assert c1 is not None and c1["tool"] == "open_folder" and c1["arguments"] == {"path": "Music"}
+
+    ca1 = [
+        ActionRecord(
+            step_id="s1",
+            tool="open_folder",
+            arguments={"path": "Music"},
+            result={"success": True},
+            observation={},
+            verified=True,
+        )
+    ]
+    c2 = agent._system0_deterministic_decision(g2, turn_actions=ca1)
+    assert c2 is not None and c2["tool"] == "open_file"
+    assert Path(c2["arguments"]["path"]) == resume
+
+
+def test_reveal_in_explorer_and_pruned_recursive_search(tmp_path, monkeypatch) -> None:
+    from pathlib import Path
+
+    from app.computer.agent import LLMComputerAgent
+    from app.desktop.filesystem_controller import FileSystemController
+
+    fake_home = tmp_path / "home"
+    videos_dir = fake_home / "Videos"
+    videos_dir.mkdir(parents=True)
+    guide = videos_dir / "interview_guide.html"
+    guide.write_text("<h1>Guide</h1>", encoding="utf-8")
+
+    # Noise dir that must be pruned by search_files(recursive=True)
+    nm = fake_home / "node_modules" / "pkg"
+    nm.mkdir(parents=True)
+    (nm / "interview_guide.html").write_text("skip me", encoding="utf-8")
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    agent = LLMComputerAgent()
+    # "open ..." OPENS the file directly; "show/reveal ..." HIGHLIGHTS it in File Explorer!
+    for prompt in (
+        "open interview_guide.html in file explorer",
+        "open interview_guide file in explorer",
+        "open interview_guide.html in explorer",
+    ):
+        d = agent._system0_deterministic_decision(prompt)
+        assert d is not None, f"failed to match: {prompt}"
+        assert d["tool"] == "open_file"
+        assert Path(d["arguments"]["path"]) == guide.resolve()
+
+    for reveal_prompt in (
+        "show interview_guide.html in file explorer",
+        "reveal interview_guide in explorer",
+    ):
+        d_rev = agent._system0_deterministic_decision(reveal_prompt)
+        assert d_rev is not None, f"failed to match: {reveal_prompt}"
+        assert d_rev["tool"] == "reveal_in_explorer"
+        assert Path(d_rev["arguments"]["path"]) == guide.resolve()
+
+    # Exact screenshot regression: "open it" MUST NEVER match digitally-signed.jpeg!
+    sig = videos_dir / "digitally-signed.jpeg"
+    sig.write_bytes(b"fake-jpeg")
+    from app.desktop.system_file_search import score_filename, search_best_files
+
+    assert score_filename("it", sig) == 0
+    assert score_filename("that", sig) == 0
+    best_it, _ = search_best_files("it", preferred_dirs=[videos_dir], home=fake_home)
+    assert best_it is None
+
+    # After revealing interview_guide.html, "open it" opens THAT exact file!
+    agent.typed_context.last_opened_file = str(guide)
+    d_it = agent._system0_deterministic_decision("open it")
+    assert d_it is not None
+    assert d_it["tool"] == "open_file"
+    assert Path(d_it["arguments"]["path"]) == guide
+
+    # Whole-home pruned search finds nested files outside top-level folders!
+    nested = fake_home / "Downloads" / "Project_Files" / "deep_notes.md"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("notes", encoding="utf-8")
+    d_nested = agent._system0_deterministic_decision("open deep_notes")
+    assert d_nested is not None
+    assert d_nested["tool"] == "open_file"
+    assert Path(d_nested["arguments"]["path"]) == nested.resolve()
+
+    fc = FileSystemController()
+    res = fc.search_files(directory=str(fake_home), query="interview_guide", recursive=True)
+    assert res["success"] is True
+    paths = [Path(m["path"]) for m in res["matches"]]
+    assert guide.resolve() in paths
+    assert (nm / "interview_guide.html").resolve() not in paths

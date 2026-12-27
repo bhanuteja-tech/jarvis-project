@@ -75,6 +75,11 @@ CRITICAL RULES:
    are ALREADY in available_context.filesystem_results or
    available_context.youtube_video_results, you do NOT need to call a tool again.
    Output decision: 'complete' and list the actual item names directly from available_context.
+8. CASUAL / MULTILINGUAL CONVERSATION:
+   If the user greets you, chats casually, or asks a general question in ANY language
+   (English, Telugu, Hindi, Tanglish, etc., e.g. 'Em chestunnav ra', 'ela unnav',
+   'kya kar rahe ho', 'tell me a joke'), do NOT ask them to clarify.
+   Reply naturally and concisely in the SAME language with decision: 'complete'.
 
 You must respond with valid JSON matching one of these 3 schemas:
 - Tool call:
@@ -1072,35 +1077,319 @@ class LLMComputerAgent:
                 return {"recipient": rec, "message": msg, "repeat_count": rep}
         return None
 
-    def _resolve_open_file_intent(self, clean_goal: str) -> dict[str, Any] | None:
-        """Resolve 'open <file> [in <folder> folder]' using explicit folder or last folder context."""
+    @staticmethod
+    def _strip_correction_and_wake_prefix(text: str) -> str:
+        """Strip leading wake or correction phrasing ('Hi Jarvis,', 'I told you to ...')."""
+        s = text.strip().rstrip(".!?")
+        for _ in range(2):
+            s = re.sub(
+                r"^(?:(?:hi|hey|hello|ok|okay)\s+)?jarvis[\s,.!:;-]+",
+                "",
+                s,
+                flags=re.IGNORECASE,
+            ).strip()
+            s = re.sub(
+                r"^(?:no[, ]+|actually[, ]+|please\s+|"
+                r"i\s+(?:told|said|asked|wanted|meant)(?:\s+you)?\s+(?:to\s+)?)",
+                "",
+                s,
+                flags=re.IGNORECASE,
+            ).strip()
+        return s
+
+    @staticmethod
+    def _find_best_file_match(folder: Any, query: str) -> tuple[Any | None, list[Any]]:
+        """Find best filename match inside ``folder`` using normalized tokens."""
         from pathlib import Path
 
-        g = clean_goal.strip().rstrip(".!?").lower()
-        if not g.startswith(("open ", "launch ", "show ")):
+        folder_path = Path(folder)
+        if not folder_path.is_dir():
+            return None, []
+
+        def _norm_tokens(s: str) -> list[str]:
+            return [tok for tok in re.split(r"[^a-z0-9]+", s.lower()) if tok]
+
+        q_tokens = _norm_tokens(query)
+        q_joined = "".join(q_tokens)
+        if not q_tokens:
+            return None, []
+
+        matches: list[tuple[int, Path]] = []
+        try:
+            entries = list(folder_path.iterdir())
+        except OSError:
+            return None, []
+        for entry in entries:
+            if not entry.is_file():
+                continue
+            stem_tokens = _norm_tokens(entry.stem)
+            name_tokens = _norm_tokens(entry.name)
+            stem_joined = "".join(stem_tokens)
+            name_joined = "".join(name_tokens)
+            if stem_joined == q_joined or name_joined == q_joined:
+                score = 100
+            elif all(t in name_tokens for t in q_tokens):
+                score = 80
+            elif q_joined in stem_joined or q_joined in name_joined:
+                score = 65
+            else:
+                continue
+            matches.append((score, entry))
+
+        if not matches:
+            return None, []
+        matches.sort(key=lambda item: item[0], reverse=True)
+        top_score = matches[0][0]
+        tied = [p for sc, p in matches if sc == top_score]
+        return matches[0][1], tied
+
+    def _resolve_compound_folder_and_file_intent(
+        self,
+        clean_goal: str,
+        turn_actions: list[ActionRecord] | None = None,
+    ) -> dict[str, Any] | None:
+        """Handle multi-step folder+file chains deterministically.
+
+        Examples:
+        - "open desktop and open music folder and open final resume in it"
+        - "i told to open music folder and open final resume in it"
+        - "open downloads and open report pdf"
+        """
+        from pathlib import Path
+
+        stripped = self._strip_correction_and_wake_prefix(clean_goal)
+        low = stripped.lower()
+        # Only handle compound open chains containing at least two steps and no web/app keywords.
+        if not any(sep in low for sep in (" and ", " then ", ", ")):
             return None
-        # Skip clear non-file commands (apps, websites, folders, messages, channels).
-        skip_terms = (
-            "whatsapp",
-            "youtube",
-            "github",
-            "chrome",
-            "edge",
-            "browser",
-            "vs code",
-            "vscode",
-            "visual studio",
-            "file explorer",
-            "explorer",
-            "notepad",
-            "calculator",
-            "terminal",
-            "powershell",
-            "settings",
-            " and ",
+        if any(
+            skip in low
+            for skip in (
+                "youtube",
+                "whatsapp",
+                "github",
+                "chrome",
+                "edge",
+                "vs code",
+                "vscode",
+                "visual studio",
+                "send ",
+                "search ",
+            )
+        ):
+            return None
+
+        raw_parts = [
+            p.strip()
+            for p in re.split(r"\s*(?:,\s*then|\band\s+then\b|\band\b|\bthen\b|,)\s*", stripped, flags=re.IGNORECASE)
+            if p.strip()
+        ]
+        if len(raw_parts) < 2:
+            return None
+
+        known_folders = {
+            "desktop": ("Desktop", Path.home() / "Desktop"),
+            "downloads": ("Downloads", Path.home() / "Downloads"),
+            "download": ("Downloads", Path.home() / "Downloads"),
+            "documents": ("Documents", Path.home() / "Documents"),
+            "document": ("Documents", Path.home() / "Documents"),
+            "music": ("Music", Path.home() / "Music"),
+            "pictures": ("Pictures", Path.home() / "Pictures"),
+            "picture": ("Pictures", Path.home() / "Pictures"),
+            "videos": ("Videos", Path.home() / "Videos"),
+            "video": ("Videos", Path.home() / "Videos"),
+        }
+
+        steps: list[tuple[str, str, Path | None]] = []  # (kind: 'folder'|'file', label, path)
+        last_folder_path: Path | None = None
+        for idx, part in enumerate(raw_parts):
+            m = re.match(
+                r"^(?:open|go\s+to|launch|show)\s+(?:the\s+|my\s+)?(file\s+)?(.+)$",
+                part,
+                re.IGNORECASE,
+            )
+            if not m:
+                return None
+            explicit_file = bool(m.group(1))
+            target = m.group(2).strip().strip("'\"")
+            # Strip trailing "in it" / "inside it" / "from it" / "in that folder"
+            target_no_ref = re.sub(
+                r"\s+(?:in|inside|from)\s+(?:it|that|there|that\s+folder|this\s+folder)$",
+                "",
+                target,
+                flags=re.IGNORECASE,
+            ).strip()
+            is_folder_word = target_no_ref.lower().endswith((" folder", " directory"))
+            target_clean = re.sub(
+                r"\s+(?:folder|directory)$", "", target_no_ref, flags=re.IGNORECASE
+            ).strip()
+            t_low = target_clean.lower()
+
+            if not explicit_file and t_low in known_folders:
+                label, fpath = known_folders[t_low]
+                steps.append(("folder", label, fpath))
+                last_folder_path = fpath
+            elif idx == len(raw_parts) - 1 and last_folder_path is not None:
+                # Final step: prefer subfolder if user literally said "folder", else file match.
+                if is_folder_word and (last_folder_path / target_clean).is_dir():
+                    sf = last_folder_path / target_clean
+                    steps.append(("folder", sf.name, sf))
+                    last_folder_path = sf
+                else:
+                    steps.append(("file", target_clean, last_folder_path))
+            elif last_folder_path is not None and (last_folder_path / target_clean).is_dir():
+                sf = last_folder_path / target_clean
+                steps.append(("folder", sf.name, sf))
+                last_folder_path = sf
+            else:
+                return None
+
+        if not steps or not any(kind == "folder" for kind, _lbl, _p in steps):
+            return None
+
+        done_actions = list(turn_actions or [])
+        opened_folders: list[str] = []
+        opened_file_name = ""
+        for a in done_actions:
+            if a.tool == "open_folder" and a.verified:
+                opened_folders.append(str(a.arguments.get("path") or "").strip().lower())
+            if a.tool == "open_file" and a.verified:
+                opened_file_name = Path(str(a.arguments.get("path") or "")).name
+
+        # Execute the next uncompleted step in order!
+        for kind, label, fpath in steps:
+            if kind == "folder":
+                if label.lower() in opened_folders:
+                    continue
+                return {
+                    "decision": "tool_call",
+                    "thought": f"Opening the {label} folder.",
+                    "tool": "open_folder",
+                    "arguments": {"path": label},
+                }
+            # kind == "file"
+            if opened_file_name:
+                continue
+            search_folder = fpath or Path.home() / "Desktop"
+            best, tied = self._find_best_file_match(search_folder, label)
+            if best is None:
+                folder_lbl = search_folder.name or "the folder"
+                return {
+                    "decision": "complete",
+                    "thought": f"Opened {folder_lbl}, but no file matched '{label}'.",
+                    "response": (
+                        f"I opened the {folder_lbl} folder, but couldn't find a file "
+                        f"matching '{label}' in it."
+                    ),
+                }
+            if len(tied) > 1:
+                names = ", ".join(p.name for p in tied[:4])
+                return {
+                    "decision": "ask_user",
+                    "thought": "Multiple files matched in target folder.",
+                    "question": f"I found multiple matching files: {names}. Which one should I open?",
+                }
+            return {
+                "decision": "tool_call",
+                "thought": f"Opening '{best.name}' from {search_folder.name}.",
+                "tool": "open_file",
+                "arguments": {"path": str(best)},
+            }
+
+        # Every step completed cleanly in this turn!
+        folder_names = [lbl for k, lbl, _p in steps if k == "folder"]
+        summary_parts = [f"Opened {', '.join(folder_names)}"] if folder_names else []
+        if opened_file_name:
+            summary_parts.append(f"opened {opened_file_name}")
+        summary = " and ".join(summary_parts) + "." if summary_parts else "Done."
+        return {
+            "decision": "complete",
+            "thought": summary,
+            "response": summary,
+        }
+
+    def _resolve_open_file_intent(self, clean_goal: str) -> dict[str, Any] | None:
+        """Resolve 'open/show <file> [in <folder>|in file explorer]' with precision.
+
+        - 'open it' / 'open that' / 'open this file' ALWAYS resolves to the last
+          referenced file (NEVER substring-matches 'it' inside unrelated filenames!).
+        - 'open <file> [in file explorer]' OPENS the file directly (default app).
+        - 'show|reveal|locate|highlight <file> [in file explorer]' HIGHLIGHTS it in
+          File Explorer and remembers it so a follow-up 'open it' opens THAT exact file.
+        """
+        from pathlib import Path
+
+        from app.desktop.system_file_search import (
+            default_user_dirs,
+            is_pronoun_or_generic,
+            search_best_files,
         )
-        if any(t in g for t in skip_terms):
+
+        raw = clean_goal.strip().rstrip(".!?")
+        g = raw.lower()
+        if not g.startswith(("open ", "launch ", "show ", "reveal ", "locate ", "highlight ", "find ")):
             return None
+
+        # 1. Explicit pronoun/anaphora handling ("open it", "open that file", etc.)
+        if g in {
+            "open it",
+            "open that",
+            "open this",
+            "open the file",
+            "open that file",
+            "open this file",
+            "open it again",
+            "open same file",
+            "open last file",
+        }:
+            last_f = str(self.typed_context.last_opened_file or "").strip()
+            if last_f and Path(last_f).is_file():
+                target_p = Path(last_f)
+                return {
+                    "decision": "tool_call",
+                    "thought": f"Opening last referenced file '{target_p.name}'.",
+                    "tool": "open_file",
+                    "arguments": {"path": str(target_p)},
+                }
+            return None
+
+        # 2. Match explicit "<verb> <file> in [windows] [file] explorer"
+        m_in_explorer = re.match(
+            r"^(open|launch|show|reveal|locate|highlight|find)\s+"
+            r"(?:the\s+|my\s+)?(?:file\s+)?(.+?)"
+            r"(?:\s+file)?\s+(?:in|with)\s+(?:windows\s+)?(?:file\s+)?explorer$",
+            raw,
+            re.IGNORECASE,
+        )
+        # Only reveal (highlight without opening) when the user explicitly asked to
+        # show/reveal/locate/highlight/find — "open <file> in file explorer" OPENS it!
+        reveal_in_explorer = bool(
+            m_in_explorer
+            and m_in_explorer.group(1).lower() in {"show", "reveal", "locate", "highlight", "find"}
+        )
+
+        if not m_in_explorer:
+            skip_terms = (
+                "whatsapp",
+                "youtube",
+                "github",
+                "chrome",
+                "edge",
+                "browser",
+                "vs code",
+                "vscode",
+                "visual studio",
+                "file explorer",
+                "explorer",
+                "notepad",
+                "calculator",
+                "terminal",
+                "powershell",
+                "settings",
+                " and ",
+            )
+            if any(t in g for t in skip_terms):
+                return None
 
         known_folders = {
             "desktop": Path.home() / "Desktop",
@@ -1117,50 +1406,54 @@ class LLMComputerAgent:
 
         explicit_folder_name: str | None = None
         query = ""
-        is_explicit_file = False
+        is_explicit_file = bool(m_in_explorer)
 
-        m_in = re.match(
-            r"^(?:open|launch|show)\s+(?:the\s+|my\s+)?(?:file\s+)?(.+?)\s+"
-            r"(?:in|from)\s+(?:the\s+|my\s+)?([a-zA-Z]+)(?:\s+(?:folder|directory))?$",
-            clean_goal.strip().rstrip(".!?"),
-            re.IGNORECASE,
-        )
-        if m_in:
-            query = m_in.group(1).strip().strip("'\"")
-            cand_folder = m_in.group(2).strip().lower()
-            if cand_folder in known_folders:
-                explicit_folder_name = cand_folder
-                is_explicit_file = True
-        if not explicit_folder_name:
-            m_plain = re.match(
-                r"^(?:open|launch|show)\s+(?:the\s+|my\s+)?(file\s+)?(.+?)$",
-                clean_goal.strip().rstrip(".!?"),
+        if m_in_explorer is not None:
+            query = m_in_explorer.group(2).strip().strip("'\"")
+        else:
+            m_in = re.match(
+                r"^(?:open|launch|show|reveal|locate|highlight)\s+"
+                r"(?:the\s+|my\s+)?(?:file\s+)?(.+?)(?:\s+file)?\s+"
+                r"(?:in|from)\s+(?:the\s+|my\s+)?([a-zA-Z]+)(?:\s+(?:folder|directory))?$",
+                raw,
                 re.IGNORECASE,
             )
-            if not m_plain:
-                return None
-            is_explicit_file = bool(m_plain.group(1))
-            query = m_plain.group(2).strip().strip("'\"")
-            if query.lower().endswith((" folder", " directory")):
-                return None
-            if query.lower() in known_folders:
-                return None
+            if m_in:
+                query = m_in.group(1).strip().strip("'\"")
+                cand_folder = m_in.group(2).strip().lower()
+                if cand_folder in known_folders:
+                    explicit_folder_name = cand_folder
+                    is_explicit_file = True
+            if not explicit_folder_name:
+                m_plain = re.match(
+                    r"^(?:open|launch|show|reveal|locate|highlight)\s+"
+                    r"(?:the\s+|my\s+)?(file\s+)?(.+?)(?:\s+file)?$",
+                    raw,
+                    re.IGNORECASE,
+                )
+                if not m_plain:
+                    return None
+                is_explicit_file = bool(m_plain.group(1))
+                query = m_plain.group(2).strip().strip("'\"")
+                if query.lower().endswith((" folder", " directory")):
+                    return None
+                if query.lower() in known_folders:
+                    return None
 
-        if not query or len(query) < 2:
+        # Never treat pronouns/generic words as filename search queries!
+        if not query or len(query) < 2 or is_pronoun_or_generic(query):
             return None
 
-        def _norm_tokens(s: str) -> list[str]:
-            return [tok for tok in re.split(r"[^a-z0-9]+", s.lower()) if tok]
-
-        q_tokens = _norm_tokens(query)
-        q_joined = "".join(q_tokens)
-        if not q_tokens:
-            return None
-
-        # Search order: explicit folder -> remembered last_opened_folder / current_directory -> common dirs
-        search_dirs: list[Path] = []
+        preferred_dirs: list[Path] = []
         if explicit_folder_name:
-            search_dirs.append(known_folders[explicit_folder_name])
+            f = known_folders[explicit_folder_name]
+            if f.is_dir():
+                preferred_dirs.append(f)
+            best, tied = search_best_files(
+                query,
+                preferred_dirs=preferred_dirs,
+                include_home_scan=False,
+            )
         else:
             for ctx_dir in (
                 self.typed_context.last_opened_folder,
@@ -1169,50 +1462,24 @@ class LLMComputerAgent:
                 if not ctx_dir:
                     continue
                 low_ctx = str(ctx_dir).strip().lower()
-                if low_ctx in known_folders:
-                    p = known_folders[low_ctx]
-                else:
-                    p = Path(str(ctx_dir))
-                if p.is_dir() and p not in search_dirs:
-                    search_dirs.append(p)
-            for fallback_name in ("desktop", "downloads", "documents", "music"):
-                fp = known_folders[fallback_name]
-                if fp.is_dir() and fp not in search_dirs:
-                    search_dirs.append(fp)
+                p = known_folders.get(low_ctx, Path(str(ctx_dir)))
+                if p.is_dir() and p not in preferred_dirs:
+                    preferred_dirs.append(p)
+            for p in default_user_dirs():
+                if p not in preferred_dirs:
+                    preferred_dirs.append(p)
+            best, tied = search_best_files(
+                query,
+                preferred_dirs=preferred_dirs,
+                include_home_scan=True,
+            )
 
-        # Score files across search_dirs (giving a context priority boost to the first dir).
-        matches: list[tuple[int, int, Path]] = []
-        for idx, folder in enumerate(search_dirs):
-            if not folder.is_dir():
-                continue
-            try:
-                entries = list(folder.iterdir())
-            except OSError:
-                continue
-            for entry in entries:
-                if not entry.is_file():
-                    continue
-                stem_tokens = _norm_tokens(entry.stem)
-                name_tokens = _norm_tokens(entry.name)
-                stem_joined = "".join(stem_tokens)
-                name_joined = "".join(name_tokens)
-                if stem_joined == q_joined or name_joined == q_joined:
-                    score = 100
-                elif all(t in name_tokens for t in q_tokens):
-                    score = 80
-                elif q_joined in stem_joined or q_joined in name_joined:
-                    score = 65
-                else:
-                    continue
-                # Prefer remembered / explicit folder strongly (idx == 0).
-                matches.append((score, -idx, entry))
-
-        if not matches:
+        if best is None:
             if explicit_folder_name or is_explicit_file:
                 where = (
                     explicit_folder_name.title()
                     if explicit_folder_name
-                    else (search_dirs[0].name if search_dirs else "your folders")
+                    else "your system folders"
                 )
                 return {
                     "decision": "complete",
@@ -1221,22 +1488,157 @@ class LLMComputerAgent:
                 }
             return None
 
-        matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        top_score, top_neg_idx, best = matches[0]
-        tied = [m[2] for m in matches if m[0] == top_score and m[1] == top_neg_idx]
         if len(tied) > 1:
-            names = ", ".join(p.name for p in tied[:4])
+            names = ", ".join(m.path.name for m in tied[:4])
             return {
                 "decision": "ask_user",
                 "thought": "Multiple files matched with equal confidence.",
                 "question": f"I found multiple matching files: {names}. Which one should I open?",
             }
 
+        if reveal_in_explorer:
+            return {
+                "decision": "tool_call",
+                "thought": f"Revealing '{best.path.name}' in File Explorer.",
+                "tool": "reveal_in_explorer",
+                "arguments": {"path": str(best.path)},
+            }
         return {
             "decision": "tool_call",
-            "thought": f"Opening '{best.name}' from {best.parent.name}.",
+            "thought": f"Opening '{best.path.name}' from {best.path.parent.name}.",
             "tool": "open_file",
-            "arguments": {"path": str(best)},
+            "arguments": {"path": str(best.path)},
+        }
+
+    async def _open_top_youtube_video(self, query: str) -> dict[str, Any]:
+        """Resolve the real top YouTube video for ``query`` and open its watch URL."""
+        from urllib.parse import quote_plus
+
+        import httpx
+
+        q = (query or "").strip()
+        if not q:
+            return {
+                "success": False,
+                "action": "open_youtube_video",
+                "error": "empty_query",
+                "message": "No YouTube search query provided.",
+            }
+        search_url = f"https://www.youtube.com/results?search_query={quote_plus(q)}"
+        video_id = ""
+        video_title = ""
+        try:
+            async with httpx.AsyncClient(
+                timeout=8.0,
+                follow_redirects=True,
+                headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "en-US,en;q=0.9"},
+            ) as client:
+                resp = await client.get(search_url)
+                resp.raise_for_status()
+                html = resp.text[:1_500_000]
+            # Extract first genuine videoRenderer entry (skips ads/channels/playlists).
+            m_vr = re.search(
+                r'"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})".*?'
+                r'"title":\{"runs":\[\{"text":"([^"\\]{1,180})',
+                html,
+            )
+            if m_vr:
+                video_id = m_vr.group(1)
+                video_title = m_vr.group(2).strip()
+            else:
+                m_id = re.search(r'"videoId":"([A-Za-z0-9_-]{11})"', html)
+                if m_id:
+                    video_id = m_id.group(1)
+                    video_title = f"top video for {q}"
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("YouTube top video lookup failed for %r: %s", q, exc)
+            return {
+                "success": False,
+                "action": "open_youtube_video",
+                "error": "lookup_failed",
+                "message": f"Could not resolve a YouTube video for '{q}'.",
+            }
+
+        if not video_id:
+            return {
+                "success": False,
+                "action": "open_youtube_video",
+                "error": "not_found",
+                "message": f"No YouTube video results found for '{q}'.",
+            }
+
+        watch_url = f"https://www.youtube.com/watch?v={video_id}"
+        from app.desktop.browser_session_manager import default_browser_session_manager as bsm
+        from app.desktop.window_controller import default_window_controller as wc
+
+        win = bsm.find_browser_window()
+        title_keywords = [
+            tok for tok in re.split(r"[^a-z0-9]+", video_title.lower()) if len(tok) >= 4
+        ]
+        if win:
+            hwnd = int(win["hwnd"])
+            # Let Chrome's previous page load settle slightly so Ctrl+L hits cleanly.
+            time.sleep(0.45)
+            # Wait for Chrome to actually load either watch?v=<id> or the video title!
+            title_matched = False
+            observed_title = ""
+            for attempt in range(2):
+                bsm._navigate_active_window(hwnd, watch_url)  # noqa: SLF001
+                deadline = time.monotonic() + (3.5 if attempt == 0 else 4.0)
+                while time.monotonic() < deadline:
+                    time.sleep(0.25)
+                    observed_title = str(wc.get_window_title(hwnd) or "")
+                    low_t = observed_title.lower()
+                    if video_id.lower() in low_t:
+                        title_matched = True
+                        break
+                    if "youtube" in low_t and "search_query" not in low_t:
+                        kw_hits = sum(1 for kw in title_keywords[:6] if kw in low_t)
+                        needed = 2 if len(title_keywords) >= 3 else 1
+                        if title_keywords and kw_hits >= needed:
+                            title_matched = True
+                            break
+                if title_matched:
+                    break
+            ok = title_matched
+            if ok:
+                self.state.current_url = watch_url
+                self.state.active_page_url = watch_url
+                self.state.active_window_title = observed_title
+                bsm.state.update(current_url=watch_url, last_verified=True)
+            return {
+                "success": ok,
+                "action": "open_youtube_video",
+                "url": watch_url if ok else "",
+                "video_id": video_id,
+                "title": video_title,
+                "observed_title": observed_title,
+                "message": (
+                    f"Opened YouTube video '{video_title}'."
+                    if ok
+                    else (
+                        f"Searched YouTube for '{q}', but could not verify that "
+                        f"'{video_title}' opened in Chrome."
+                    )
+                ),
+            }
+
+        nav_res = self.harness.browser_navigate(watch_url)
+        ok = bool(nav_res.get("success")) if isinstance(nav_res, dict) else False
+        if ok:
+            self.state.current_url = watch_url
+            self.state.active_page_url = watch_url
+        return {
+            "success": ok,
+            "action": "open_youtube_video",
+            "url": watch_url if ok else "",
+            "video_id": video_id,
+            "title": video_title,
+            "message": (
+                f"Opened YouTube video '{video_title}'."
+                if ok
+                else f"Failed to open YouTube video '{video_title}'."
+            ),
         }
 
     def _close_browser_tab(self, identifier: str = "") -> dict[str, Any]:
@@ -1529,6 +1931,13 @@ class LLMComputerAgent:
                 "response": f"Today is {date_str}.",
             }
 
+        # 1c. Compound multi-step folder+file commands (MUST run before single-folder rules!)
+        compound_fs = self._resolve_compound_folder_and_file_intent(
+            clean_goal, turn_actions=turn_actions
+        )
+        if compound_fs is not None:
+            return compound_fs
+
         # 2. Browser opening & switching
         if g in {"open edge", "launch edge", "open microsoft edge", "start edge"}:
             return {
@@ -1572,19 +1981,69 @@ class LLMComputerAgent:
 
         # 3. Web Services & Direct navigation
         if "youtube" in g:
-            # Multi-step compound goal: "open youtube and search (for) <query>"
+            # Multi-step compound goal:
+            # - "open youtube and search (for) <query>"
+            # - "open youtube and search (for) <query> and open a video on that"
             m_yt_compound = re.search(
-                r"(?:open|go\s+to|launch)\s+youtube\s+(?:and\s+then|,\s*then|and|,|then)\s+search\s+(?:for\s+)?(.+)",
+                r"(?:open|go\s+to|launch)\s+youtube\s+(?:and\s+then|,\s*then|and|,|then)\s+"
+                r"search\s+(?:for\s+)?(.+)",
                 clean_goal,
                 re.IGNORECASE,
             )
             if m_yt_compound:
-                query = m_yt_compound.group(1).strip().rstrip(".!?")
+                raw_query = m_yt_compound.group(1).strip().rstrip(".!?")
+                m_open_vid = re.search(
+                    r"\s+(?:and\s+then|,\s*then|and|,|then)\s+"
+                    r"(?:open|play|watch|click)\s+"
+                    r"(?:the\s+|a\s+|an\s+|first\s+|top\s+|any\s+)?(?:matching\s+)?video"
+                    r"(?:\s+(?:on|about|for)\s+(?:that|it|this))?.*$",
+                    raw_query,
+                    re.IGNORECASE,
+                )
+                wants_open_video = m_open_vid is not None
+                query = (
+                    raw_query[: m_open_vid.start()].strip().rstrip(",;.")
+                    if m_open_vid
+                    else raw_query
+                )
+                vid_done = any(
+                    a.tool == "open_youtube_video" and a.verified
+                    for a in (turn_actions or [])
+                )
+                vid_failed = any(
+                    a.tool == "open_youtube_video" and not a.verified
+                    for a in (turn_actions or [])
+                )
+                if wants_open_video and vid_done:
+                    last_v = [a for a in (turn_actions or []) if a.tool == "open_youtube_video"][-1]
+                    v_title = str(last_v.result.get("title") or "a video")
+                    return {
+                        "decision": "complete",
+                        "thought": f"Opened YouTube video '{v_title}' for '{query}'.",
+                        "response": f"Searched YouTube for '{query}' and opened '{v_title}'.",
+                    }
+                if wants_open_video and vid_failed:
+                    return {
+                        "decision": "complete",
+                        "thought": "Search completed, but could not open a video automatically.",
+                        "response": (
+                            f"I searched YouTube for '{query}', but couldn't automatically "
+                            "open a video. Please pick one from the results."
+                        ),
+                    }
+
                 search_done = any(
                     a.tool == "browser_search" and a.verified
                     for a in (turn_actions or [])
                 )
                 if search_done:
+                    if wants_open_video:
+                        return {
+                            "decision": "tool_call",
+                            "thought": f"Opening the top YouTube video for '{query}'.",
+                            "tool": "open_youtube_video",
+                            "arguments": {"query": query},
+                        }
                     return {
                         "decision": "complete",
                         "thought": f"Searched YouTube for '{query}'.",
@@ -1612,13 +2071,12 @@ class LLMComputerAgent:
                         "tool": "browser_navigate",
                         "arguments": {"url": "https://www.youtube.com"},
                     }
-                else:
-                    return {
-                        "decision": "tool_call",
-                        "thought": f"Searching YouTube for '{query}'.",
-                        "tool": "browser_search",
-                        "arguments": {"query": query, "site": "youtube"},
-                    }
+                return {
+                    "decision": "tool_call",
+                    "thought": f"Searching YouTube for '{query}'.",
+                    "tool": "browser_search",
+                    "arguments": {"query": query, "site": "youtube"},
+                }
 
             m_yt_chan_top = re.match(
                 r"^(?:open|go to)\s+(?:the\s+)?youtube\s+channel\s+(.+)$",
@@ -3132,6 +3590,7 @@ class LLMComputerAgent:
             "set_video_quality",
             "extract_page_items",
             "open_youtube_channel",
+            "reveal_in_explorer",
             "open_in_vscode",
             "run_python_script",
         }:
@@ -3171,6 +3630,10 @@ class LLMComputerAgent:
                 "response": f"{app} is now open and active.",
             }
         if last_act.tool == "open_folder":
+            # Compound requests like "open music folder and open final resume in it"
+            # still have follow-up steps after opening the folder!
+            if re.search(r"(?:\band\b|\bthen\b|,)\s*(?:open|launch|show)\s+", g):
+                return None
             path = last_act.arguments.get("path", "")
             return {
                 "decision": "complete",
@@ -3231,7 +3694,19 @@ class LLMComputerAgent:
                 }
             # If user's goal was to open an account or watch video, search is only step 1.
             # An explicit search command (e.g. "search FastAPI on GitHub") IS complete.
-            if any(w in g for w in ("account", "profile", "watch", "play")) or (
+            if any(
+                w in g
+                for w in (
+                    "account",
+                    "profile",
+                    "watch",
+                    "play",
+                    "open a video",
+                    "open video",
+                    "open the video",
+                    "open first video",
+                )
+            ) or (
                 "github" in g and not g.startswith(("search ", "find ", "look up "))
             ):
                 return None
@@ -3869,9 +4344,70 @@ class LLMComputerAgent:
             path = arguments.get("path", "")
             return self.harness.open_file(path)
 
+        if tool_name == "reveal_in_explorer":
+            import os
+            import subprocess
+            from pathlib import Path
+
+            raw_p = str(arguments.get("path") or "").strip()
+            target = Path(raw_p)
+            if not raw_p or not target.exists():
+                return {
+                    "success": False,
+                    "action": "reveal_in_explorer",
+                    "error": "not_found",
+                    "message": f"File '{raw_p}' does not exist.",
+                }
+            try:
+                if os.name == "nt":
+                    subprocess.Popen(["explorer.exe", f"/select,{target}"])
+                else:
+                    return self.harness.open_folder(str(target.parent))
+                self.state.current_directory = str(target.parent)
+                self.typed_context.last_opened_folder = str(target.parent)
+                self.typed_context.last_opened_file = str(target)
+                return {
+                    "success": True,
+                    "action": "reveal_in_explorer",
+                    "path": str(target),
+                    "directory": str(target.parent),
+                    "message": f"Revealed '{target.name}' in File Explorer.",
+                }
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "success": False,
+                    "action": "reveal_in_explorer",
+                    "error": "launch_failed",
+                    "message": f"Could not reveal '{target.name}': {exc}",
+                }
+
         if tool_name == "browser_close_tab":
             identifier = str(arguments.get("identifier") or "").strip().lower()
             return self._close_browser_tab(identifier)
+
+        if tool_name == "reveal_in_explorer":
+            if harness_result.get("success"):
+                return VerificationResult(
+                    success=True,
+                    confidence=0.95,
+                    reason=str(harness_result.get("message") or "Revealed file in File Explorer."),
+                    details=harness_result,
+                    task_id=task_id,
+                    generation=generation,
+                    evidence={"path": harness_result.get("path")},
+                )
+            return VerificationResult(
+                success=False,
+                confidence=0.0,
+                reason=str(harness_result.get("message") or "Could not reveal file."),
+                details=harness_result,
+                task_id=task_id,
+                generation=generation,
+            )
+
+        if tool_name == "open_youtube_video":
+            query = str(arguments.get("query") or "").strip()
+            return await self._open_top_youtube_video(query)
 
         if tool_name == "browser_navigate":
             url = arguments.get("url") or ""
@@ -3990,6 +4526,47 @@ class LLMComputerAgent:
                 if res_dict.get("needs_user_input") and res_dict.get("pending_prompt"):
                     self._current_session.pending_prompt = res_dict["pending_prompt"]
             return res_dict
+
+        if tool_name == "reveal_in_explorer":
+            if harness_result.get("success"):
+                return VerificationResult(
+                    success=True,
+                    confidence=0.95,
+                    reason=str(harness_result.get("message") or "Revealed file in File Explorer."),
+                    details=harness_result,
+                    task_id=task_id,
+                    generation=generation,
+                    evidence={"path": harness_result.get("path")},
+                )
+            return VerificationResult(
+                success=False,
+                confidence=0.0,
+                reason=str(harness_result.get("message") or "Could not reveal file."),
+                details=harness_result,
+                task_id=task_id,
+                generation=generation,
+            )
+
+        if tool_name == "open_youtube_video":
+            vid_url = str(harness_result.get("url") or "")
+            if harness_result.get("success") and "youtube.com/watch?v=" in vid_url:
+                return VerificationResult(
+                    success=True,
+                    confidence=0.95,
+                    reason=f"Opened video '{harness_result.get('title') or vid_url}'",
+                    details=harness_result,
+                    task_id=task_id,
+                    generation=generation,
+                    evidence={"url": vid_url, "video_id": harness_result.get("video_id")},
+                )
+            return VerificationResult(
+                success=False,
+                confidence=0.0,
+                reason=str(harness_result.get("message") or "Could not open a YouTube video."),
+                details=harness_result,
+                task_id=task_id,
+                generation=generation,
+            )
 
         if tool_name == "browser_search":
             query = arguments.get("query", "")
@@ -4405,8 +4982,13 @@ class LLMComputerAgent:
             self.typed_context.clear_browser()
             self.typed_context.restore_folder_entities(folder_path)
 
-        if tool_name == "open_file":
-            self.typed_context.last_opened_file = arguments.get("path")
+        if tool_name in ("open_file", "reveal_in_explorer"):
+            from pathlib import Path
+
+            target_p = arguments.get("path")
+            self.typed_context.last_opened_file = target_p
+            if target_p:
+                self.typed_context.last_opened_folder = str(Path(str(target_p)).parent)
             self.typed_context.last_active_domain = "filesystem"
             self.typed_context.clear_browser()
 
@@ -4675,6 +5257,47 @@ class LLMComputerAgent:
                 ),
                 details=harness_result,
                 evidence={"url": active_url},
+            )
+
+        if tool_name == "reveal_in_explorer":
+            if harness_result.get("success"):
+                return VerificationResult(
+                    success=True,
+                    confidence=0.95,
+                    reason=str(harness_result.get("message") or "Revealed file in File Explorer."),
+                    details=harness_result,
+                    task_id=task_id,
+                    generation=generation,
+                    evidence={"path": harness_result.get("path")},
+                )
+            return VerificationResult(
+                success=False,
+                confidence=0.0,
+                reason=str(harness_result.get("message") or "Could not reveal file."),
+                details=harness_result,
+                task_id=task_id,
+                generation=generation,
+            )
+
+        if tool_name == "open_youtube_video":
+            vid_url = str(harness_result.get("url") or "")
+            if harness_result.get("success") and "youtube.com/watch?v=" in vid_url:
+                return VerificationResult(
+                    success=True,
+                    confidence=0.95,
+                    reason=f"Opened video '{harness_result.get('title') or vid_url}'",
+                    details=harness_result,
+                    task_id=task_id,
+                    generation=generation,
+                    evidence={"url": vid_url, "video_id": harness_result.get("video_id")},
+                )
+            return VerificationResult(
+                success=False,
+                confidence=0.0,
+                reason=str(harness_result.get("message") or "Could not open a YouTube video."),
+                details=harness_result,
+                task_id=task_id,
+                generation=generation,
             )
 
         if tool_name == "browser_search":

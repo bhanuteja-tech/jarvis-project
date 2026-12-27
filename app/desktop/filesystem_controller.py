@@ -145,20 +145,18 @@ class FileSystemController:
         dir_name = "Desktop" if "desktop" in target_dir.name.lower() else target_dir.name
 
         try:
-            iterator = target_dir.rglob("*") if recursive else target_dir.iterdir()
-            for item in iterator:
-                if item.name.startswith((".", "~", "$")):
-                    continue
-                if extension and not item.name.lower().endswith(extension.lower()):
-                    continue
-                if not clean_q or clean_q in item.name.lower():
-                    matches.append(
-                        {
-                            "name": item.name,
-                            "path": str(item.resolve()),
-                            "type": "folder" if item.is_dir() else "file",
-                        }
-                    )
+            from app.desktop.system_file_search import search_entries_scandir
+
+            matches = search_entries_scandir(
+                target_dir,
+                query=query,
+                extension=extension,
+                recursive=recursive,
+                max_depth=5,
+                max_scanned=40_000,
+                max_results=50,
+                timeout_seconds=4.0,
+            )
 
             matches.sort(key=lambda m: (m["type"] != "file", m["name"].lower()))
             self.state.last_search_results = matches

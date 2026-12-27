@@ -470,39 +470,31 @@ class BrowserSessionManager:
         *,
         force_new_tab: bool = False,
     ) -> None:
-        """Set URL in active browser window address bar or open tab."""
-        # Preferred: UI Automation address bar manipulation or keyboard navigation
-        import subprocess
+        """Set URL in active browser window address bar using Win32 SendInput.
 
-        # Ensure window is active
+        Replaces PowerShell ``wscript.shell.SendKeys`` which corrupted ``+``,
+        ``^``, ``%``, and ``~`` inside query URLs (e.g. YouTube ``?search_query=a+b``).
+        """
+        from app.desktop.input_controller import default_input_controller
+
         self.window_controller.bring_to_front(hwnd)
-        time.sleep(0.1)
+        time.sleep(0.12)
 
         if force_new_tab:
-            # Ctrl+T then URL
-            powershell_cmd = (
-                "$wshell = New-Object -ComObject wscript.shell; "
-                "$wshell.SendKeys('^t'); "
-                "Start-Sleep -Milliseconds 150; "
-                f"$wshell.SendKeys('{url}{{ENTER}}')"
-            )
+            default_input_controller.hotkey(["ctrl", "t"])
+            time.sleep(0.18)
         else:
-            # Reuse current tab: Ctrl+L then URL + Enter
-            powershell_cmd = (
-                "$wshell = New-Object -ComObject wscript.shell; "
-                "$wshell.SendKeys('^l'); "
-                "Start-Sleep -Milliseconds 100; "
-                f"$wshell.SendKeys('{url}{{ENTER}}')"
-            )
+            default_input_controller.hotkey(["ctrl", "l"])
+            time.sleep(0.12)
 
-        try:
-            subprocess.run(
-                ["powershell", "-NoProfile", "-Command", powershell_cmd],
-                timeout=4,
-                check=False,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("powershell navigation failed: %s, falling back to process", exc)
+        default_input_controller.hotkey(["ctrl", "a"])
+        time.sleep(0.05)
+        type_res = default_input_controller.type_text(url)
+        if not type_res.get("success"):
+            logger.warning("type_text navigation failed: %s", type_res.get("message"))
+            return
+        time.sleep(0.08)
+        default_input_controller.press_key("enter")
 
     def search(
         self,

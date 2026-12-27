@@ -997,6 +997,28 @@ COMPUTER_TOOL_DEFINITIONS: list[ComputerToolDefinition] = [
         verification_strategy="tool_success",
     ),
     ComputerToolDefinition(
+        name="open_youtube_video",
+        description="Resolve the top real YouTube video matching a query and open its watch URL.",
+        parameters={
+            "query": {"type": "string", "description": "Search query for the YouTube video to open."},
+        },
+        required_parameters=["query"],
+        risk_level="low",
+        side_effect_level=SideEffectLevel.REVERSIBLE,
+        verification_strategy="tool_success",
+    ),
+    ComputerToolDefinition(
+        name="reveal_in_explorer",
+        description="Open File Explorer and highlight the specified file.",
+        parameters={
+            "path": {"type": "string", "description": "Path to the file to highlight in File Explorer."},
+        },
+        required_parameters=["path"],
+        risk_level="low",
+        side_effect_level=SideEffectLevel.REVERSIBLE,
+        verification_strategy="tool_success",
+    ),
+    ComputerToolDefinition(
         name="open_in_vscode",
         description="Open an existing safe file or folder directly in Microsoft Visual Studio Code.",
         parameters={

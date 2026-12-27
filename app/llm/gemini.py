@@ -6,7 +6,7 @@ Wire format (Gemini REST API):
 - Request: {contents[{parts[{text}]}], generationConfig{temperature,maxOutputTokens}}
 - Response: {candidates[{content:{parts[{text}]}}]}
 
-Authentication: API key as URL query parameter ?key= (SecretStr never logged).
+Authentication: API key via ``x-goog-api-key`` header (never in URL logs).
 """
 
 from __future__ import annotations
@@ -56,6 +56,7 @@ class GeminiClient:
         return {
             "Content-Type": "application/json",
             "User-Agent": _USER_AGENT,
+            "x-goog-api-key": self._api_key,
         }
 
     def _payload(self, *, system_prompt: str, user_prompt: str, stream: bool) -> dict[str, Any]:
@@ -91,7 +92,7 @@ class GeminiClient:
 
         async def _do_generate() -> str:
             endpoint = f"/v1beta/models/{self.model_name}:generateContent"
-            url = f"{self._base_url}{endpoint}?key={self._api_key}"
+            url = f"{self._base_url}{endpoint}"
 
             try:
                 async with httpx.AsyncClient(
@@ -142,7 +143,7 @@ class GeminiClient:
             raise AuthenticationFailedError("GEMINI_API_KEY is not configured")
 
         endpoint = f"/v1beta/models/{self.model_name}:streamGenerateContent"
-        url = f"{self._base_url}{endpoint}?key={self._api_key}"
+        url = f"{self._base_url}{endpoint}"
 
         try:
             client = httpx.AsyncClient(
@@ -196,7 +197,7 @@ class GeminiClient:
             return {"reachable": False, "model_available": False, "auth_failed": True}
 
         endpoint = f"/v1beta/models/{self.model_name}"
-        url = f"{self._base_url}{endpoint}?key={self._api_key}"
+        url = f"{self._base_url}{endpoint}"
 
         try:
             async with httpx.AsyncClient(
