@@ -1029,33 +1029,47 @@ class JarvisOrchestrator:
                     await emitter.emit(ev.EventType.AGENT_COMPLETED, run_id=run_id)
                     return
 
-                from app.desktop.agent_harness import default_harness
+                # If the user moves on to a real command (e.g. "search FastAPI on GitHub"),
+                # clear the stale credential prompt instead of swallowing it as a username!
+                _cmd_prefixes = (
+                    "open ", "launch ", "start ", "search ", "find ", "scroll ",
+                    "click ", "type ", "list ", "get ", "set ", "turn ", "how many ",
+                    "capture ", "inspect ", "lock ", "snap ", "mute", "unmute",
+                    "system ", "maximize ", "minimize ", "restore ", "send ", "pause ",
+                    "resume ", "play ", "count ", "read ", "copy ",
+                )
+                if raw_lower.startswith(_cmd_prefixes) or (
+                    pending.get("field") == "username" and " " in raw_lower.lstrip("@")
+                ):
+                    session.pending_prompt = None
+                else:
+                    from app.desktop.agent_harness import default_harness
 
-                had_active = self._current_task is not None and not self._current_task.done()
-                await self._cancel(emitter, quiet=not had_active)
+                    had_active = self._current_task is not None and not self._current_task.done()
+                    await self._cancel(emitter, quiet=not had_active)
 
-                self._run_counter += 1
-                run_id = (
-                    f"run_{session.session_id[:8]}_{self._run_counter:04d}_"
-                    f"{time.time_ns()}"
-                )
-                await emitter.emit(
-                    ev.EventType.AGENT_STARTED,
-                    run_id=run_id,
-                    action="desktop_control",
-                    params={"credential_response": True},
-                )
-                harness_res = default_harness.handle_credential_response(
-                    text, session.pending_prompt, session=session
-                )
-                await emitter.emit(
-                    ev.EventType.DESKTOP_ACTION_RESULT,
-                    run_id=run_id,
-                    **harness_res.to_dict(),
-                )
-                await self._speak(emitter, run_id, harness_res.message)
-                await emitter.emit(ev.EventType.AGENT_COMPLETED, run_id=run_id)
-                return
+                    self._run_counter += 1
+                    run_id = (
+                        f"run_{session.session_id[:8]}_{self._run_counter:04d}_"
+                        f"{time.time_ns()}"
+                    )
+                    await emitter.emit(
+                        ev.EventType.AGENT_STARTED,
+                        run_id=run_id,
+                        action="desktop_control",
+                        params={"credential_response": True},
+                    )
+                    harness_res = default_harness.handle_credential_response(
+                        text, session.pending_prompt, session=session
+                    )
+                    await emitter.emit(
+                        ev.EventType.DESKTOP_ACTION_RESULT,
+                        run_id=run_id,
+                        **harness_res.to_dict(),
+                    )
+                    await self._speak(emitter, run_id, harness_res.message)
+                    await emitter.emit(ev.EventType.AGENT_COMPLETED, run_id=run_id)
+                    return
 
             # ===================================================================
             # AUTHORITATIVE COMPUTER CONTROL PATH (/app/computer)

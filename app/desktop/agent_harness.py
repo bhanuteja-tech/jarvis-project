@@ -796,7 +796,7 @@ class AgentHarness:
             or lower_action in {"search_web", "browser_search"}
         ):
             query = str(params.get("query", "")).strip()
-            service_target = params.get("service") or "google"
+            service_target = params.get("service") or params.get("site") or "google"
             ok, msg = self.browser.search(query, engine=service_target)
             if session is not None:
                 session.active_browser = True
@@ -1036,6 +1036,14 @@ class AgentHarness:
         field = pending_prompt.get("field", "username")
 
         extracted_val = self._extract_credential_value(raw_text, field)
+        if field == "username" and extracted_val:
+            import re as _re
+
+            cleaned_handle = extracted_val.strip().lstrip("@")
+            if not _re.fullmatch(r"[A-Za-z0-9._-]{1,64}", cleaned_handle):
+                extracted_val = None
+            else:
+                extracted_val = cleaned_handle
         if not extracted_val:
             return HarnessResult(
                 success=False,

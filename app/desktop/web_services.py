@@ -279,12 +279,12 @@ def resolve_service_request(
                     details={"service": spec.name, "field": spec.credential_field},
                 )
 
-    # Check if we already have account credentials anyway for github/linkedin/twitter
-    # If so and no query, opening their profile/dashboard is preferred if requested
-    cred_val = v.get_field(spec.name, spec.credential_field) if spec.account_url_template else None
-    if spec.name in {"github"}:
+    # If a GitHub username is already saved and no query was given, prefer their profile;
+    # otherwise open https://github.com directly without hijacking the session for credentials.
+    if spec.name == "github" and spec.account_url_template:
+        cred_val = v.get_field(spec.name, spec.credential_field)
         if cred_val:
-            url = spec.account_url_template.format(  # type: ignore[union-attr]
+            url = spec.account_url_template.format(
                 **{spec.credential_field: quote_plus(str(cred_val))}
             )
             return ServiceResolution(
@@ -294,18 +294,12 @@ def resolve_service_request(
                 message=f"👤 Opening your {spec.display_name} account (@{cred_val}).",
                 details={"service": spec.name, "url": url, "username": cred_val},
             )
-        prompt_msg = (
-            f"I don't have your {spec.display_name} {spec.credential_field} yet. "
-            f"{spec.credential_prompt}"
-        )
         return ServiceResolution(
-            success=False,
-            needs_credential=True,
+            success=True,
+            url=spec.base_url,
             service=spec.name,
-            field=spec.credential_field,
-            prompt=prompt_msg,
-            message=prompt_msg,
-            details={"service": spec.name, "field": spec.credential_field},
+            message=f"Opening {spec.display_name}.",
+            details={"service": spec.name, "url": spec.base_url},
         )
 
     # Default to base URL

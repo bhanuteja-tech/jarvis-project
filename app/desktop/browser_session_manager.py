@@ -519,21 +519,32 @@ class BrowserSessionManager:
         encoded = quote_plus(q)
         norm_service = service.lower().strip()
 
-        # Build target URL
-        if norm_service in {"youtube", "yt"} or (
-            self.active_page and "youtube.com" in (self.active_page.get("url") or "").lower()
-        ):
+        # Build target URL: explicit non-default service ALWAYS wins over previous active_page.
+        if norm_service in {"youtube", "yt"}:
             url = f"https://www.youtube.com/results?search_query={encoded}"
             service_label = "YouTube"
         elif norm_service == "github":
             url = f"https://github.com/search?q={encoded}"
             service_label = "GitHub"
+        elif norm_service == "reddit":
+            url = f"https://www.reddit.com/search/?q={encoded}"
+            service_label = "Reddit"
+        elif norm_service == "linkedin":
+            url = f"https://www.linkedin.com/search/results/all/?keywords={encoded}"
+            service_label = "LinkedIn"
         elif norm_service == "duckduckgo":
             url = f"https://duckduckgo.com/?q={encoded}"
             service_label = "DuckDuckGo"
         elif norm_service == "bing":
             url = f"https://www.bing.com/search?q={encoded}"
             service_label = "Bing"
+        elif (
+            norm_service in {"", "google"}
+            and self.active_page
+            and "youtube.com" in (self.active_page.get("url") or "").lower()
+        ):
+            url = f"https://www.youtube.com/results?search_query={encoded}"
+            service_label = "YouTube"
         else:
             url = f"https://www.google.com/search?q={encoded}"
             service_label = "the web"

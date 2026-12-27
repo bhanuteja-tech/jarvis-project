@@ -211,3 +211,38 @@ def test_offline_redis_backoff_meets_10ms_budget() -> None:
         store.get(f"miss-{i}")
     avg_ms = ((time.perf_counter() - t0) * 1000.0) / 50.0
     assert avg_ms < 10.0, f"Offline Redis fallback averaged {avg_ms:.2f}ms (budget <10ms)"
+
+
+def test_live_qa_regressions_scroll_apps_github_and_video_quality() -> None:
+    from app.desktop.web_services import resolve_service_request
+
+    # Plain "open github" must NOT hijack the session for credentials.
+    res = resolve_service_request("github", account=False)
+    assert res.needs_credential is False
+    assert res.url == "https://github.com"
+
+    agent = LLMComputerAgent()
+    assert agent._system0_deterministic_decision("scroll down")["tool"] == "mouse_scroll"
+    assert agent._system0_deterministic_decision("scroll up 3")["arguments"] == {"amount": 3, "horizontal": False}
+    assert agent._system0_deterministic_decision("open notepad")["arguments"] == {"application": "Notepad"}
+    assert agent._system0_deterministic_decision("open calculator")["arguments"] == {"application": "Calculator"}
+    gh_search = agent._system0_deterministic_decision("search FastAPI on GitHub")
+    assert gh_search["tool"] == "browser_search"
+    assert gh_search["arguments"] == {"query": "FastAPI", "site": "github"}
+    yt_chan = agent._system0_deterministic_decision("open youtube channel Fireship")
+    assert yt_chan["tool"] == "browser_navigate"
+    assert yt_chan["arguments"]["url"] == "https://www.youtube.com/@Fireship"
+    # Truthful quality guard never claims 1080p/4K success without DOM/Vision
+    qual = agent._system0_deterministic_decision("set video quality to 1080p")
+    assert qual["decision"] == "ask_user"
+    assert "1080P" in qual["question"].upper()
+    assert agent._system0_deterministic_decision("pause video")["arguments"] == {"key": "k"}
+
+    # Ensure browser_search forwards `site` (not silently dropping it to Google)
+    from app.desktop.agent_harness import AgentHarness
+
+    h = AgentHarness()
+    h.browser = MagicMock()
+    h.browser.search.return_value = (True, "ok")
+    h.browser_search("FastAPI", site="github")
+    h.browser.search.assert_called_once_with("FastAPI", engine="github")

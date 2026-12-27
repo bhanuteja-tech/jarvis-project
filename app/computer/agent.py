@@ -969,6 +969,32 @@ class LLMComputerAgent:
                         "arguments": {"query": query, "site": "youtube"},
                     }
 
+            m_yt_chan_top = re.match(
+                r"^(?:open|go to)\s+(?:the\s+)?youtube\s+channel\s+(.+)$",
+                clean_goal,
+                re.IGNORECASE,
+            ) or re.match(
+                r"^(?:open|go to)\s+(?:the\s+)?(.+?)\s+(?:youtube\s+channel|channel\s+on\s+youtube)$",
+                clean_goal,
+                re.IGNORECASE,
+            )
+            if m_yt_chan_top:
+                chan_raw = m_yt_chan_top.group(1).strip().strip("'\"")
+                if chan_raw.startswith("@") or re.fullmatch(r"[A-Za-z0-9._-]{2,50}", chan_raw):
+                    handle = chan_raw.lstrip("@")
+                    return {
+                        "decision": "tool_call",
+                        "thought": f"Opening YouTube channel @{handle}.",
+                        "tool": "browser_navigate",
+                        "arguments": {"url": f"https://www.youtube.com/@{handle}", "service": "youtube"},
+                    }
+                return {
+                    "decision": "tool_call",
+                    "thought": f"Searching YouTube for channel '{chan_raw}'.",
+                    "tool": "browser_search",
+                    "arguments": {"query": chan_raw, "site": "youtube"},
+                }
+
             m_yt_search = re.search(r"search\s+(.+?)\s+on\s+youtube", clean_goal, re.IGNORECASE)
             if m_yt_search:
                 query = m_yt_search.group(1).strip()
@@ -1017,8 +1043,31 @@ class LLMComputerAgent:
                 "arguments": {"query": q_docs, "site": "google"},
             }
 
+        m_search_site = re.match(
+            r"^search\s+(?:for\s+)?(.+?)\s+on\s+(youtube|github|google|reddit|linkedin)$",
+            clean_goal,
+            re.IGNORECASE,
+        ) or re.match(
+            r"^search\s+(youtube|github|google|reddit|linkedin)\s+for\s+(.+)$",
+            clean_goal,
+            re.IGNORECASE,
+        )
+        if m_search_site:
+            g1, g2 = m_search_site.group(1).strip(), m_search_site.group(2).strip()
+            known_sites = {"youtube", "github", "google", "reddit", "linkedin"}
+            if g1.lower() in known_sites:
+                site, query = g1.lower(), g2
+            else:
+                query, site = g1, g2.lower()
+            return {
+                "decision": "tool_call",
+                "thought": f"Searching {site.title()} for '{query}'.",
+                "tool": "browser_search",
+                "arguments": {"query": query, "site": site},
+            }
+
         if g.startswith(("search for ", "search ")):
-            query = re.sub(r"^search\s+(?:for\s+)?", "", clean_goal).strip()
+            query = re.sub(r"^search\s+(?:for\s+)?", "", clean_goal, flags=re.IGNORECASE).strip()
             curr_u = (self.state.current_url or "").lower()
             active_app = (self.state.active_application or "").lower()
             active_t = (self.state.active_window_title or "").lower()
@@ -1125,6 +1174,118 @@ class LLMComputerAgent:
                 "thought": "Opening Music folder.",
                 "tool": "open_folder",
                 "arguments": {"path": "Music"},
+            }
+
+        # Direct native desktop app launches (e.g. "open notepad", "open calculator")
+        _native_app_aliases: dict[str, str] = {
+            "notepad": "Notepad",
+            "calculator": "Calculator",
+            "calc": "Calculator",
+            "paint": "Paint",
+            "settings": "Settings",
+            "windows settings": "Settings",
+            "task manager": "Task Manager",
+            "terminal": "Windows Terminal",
+            "windows terminal": "Windows Terminal",
+            "powershell": "PowerShell",
+            "cmd": "Command Prompt",
+            "command prompt": "Command Prompt",
+            "snipping tool": "Snipping Tool",
+            "spotify": "Spotify",
+            "discord": "Discord",
+            "slack": "Slack",
+            "edge": "Microsoft Edge",
+            "microsoft edge": "Microsoft Edge",
+            "firefox": "Firefox",
+            "brave": "Brave",
+            "clock": "Clock",
+            "camera": "Camera",
+            "word": "Word",
+            "excel": "Excel",
+            "powerpoint": "PowerPoint",
+            "vscode": "Visual Studio Code",
+            "vs code": "Visual Studio Code",
+            "visual studio code": "Visual Studio Code",
+            "whatsapp": "WhatsApp",
+            "chrome": "Google Chrome",
+            "google chrome": "Google Chrome",
+        }
+        m_open_app = re.match(r"^(?:open|launch|start)\s+(?:the\s+)?(.+?)(?:\s+app)?$", g)
+        if m_open_app:
+            app_key = m_open_app.group(1).strip()
+            if app_key in _native_app_aliases:
+                canon_app = _native_app_aliases[app_key]
+                return {
+                    "decision": "tool_call",
+                    "thought": f"Opening {canon_app}.",
+                    "tool": "open_application",
+                    "arguments": {"application": canon_app},
+                }
+
+        # Scroll commands ("scroll down", "scroll up 5", "scroll left", "scroll right")
+        m_scroll = re.match(r"^scroll\s+(down|up|left|right)(?:\s+(\d+))?$", g)
+        if m_scroll:
+            direction = m_scroll.group(1)
+            steps = max(1, min(20, int(m_scroll.group(2) or 5)))
+            horizontal = direction in {"left", "right"}
+            amount = -steps if direction in {"down", "left"} else steps
+            return {
+                "decision": "tool_call",
+                "thought": f"Scrolling {direction} ({steps} steps).",
+                "tool": "mouse_scroll",
+                "arguments": {"amount": amount, "horizontal": horizontal},
+            }
+
+        # YouTube / media keyboard controls (standard player shortcuts)
+        if g in {"pause video", "resume video", "play video", "play pause", "pause", "play"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Toggling video play/pause ('k').",
+                "tool": "press_key",
+                "arguments": {"key": "k"},
+            }
+        if g in {"fullscreen", "full screen", "enter fullscreen", "exit fullscreen", "toggle fullscreen"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Toggling video fullscreen ('f').",
+                "tool": "press_key",
+                "arguments": {"key": "f"},
+            }
+        if g in {"mute video", "unmute video"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Toggling video mute ('m').",
+                "tool": "press_key",
+                "arguments": {"key": "m"},
+            }
+        if g in {"skip forward", "fast forward", "forward 10 seconds"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Skipping forward 10 seconds ('l').",
+                "tool": "press_key",
+                "arguments": {"key": "l"},
+            }
+        if g in {"rewind", "skip back", "back 10 seconds"}:
+            return {
+                "decision": "tool_call",
+                "thought": "Rewinding 10 seconds ('j').",
+                "tool": "press_key",
+                "arguments": {"key": "j"},
+            }
+
+        # Truthful video quality handler — never fabricate 1080p/4K success without DOM/Vision
+        m_qual = re.search(r"\b(?:quality|resolution|play\s+in)\b.*?\b(4k|2160p|1440p|1080p|720p|480p|360p)\b", g)
+        if m_qual:
+            req_q = m_qual.group(1).upper()
+            return {
+                "decision": "ask_user",
+                "thought": f"Cannot verify YouTube player resolution change to {req_q} without Playwright DOM or Vision control.",
+                "question": (
+                    f"I can't verify switching YouTube quality to {req_q} yet because Playwright isn't "
+                    "installed and no vision API key is set. To enable exact 1080p/4K player control, "
+                    "install `pip install -e \".[browser]\"` + `playwright install chromium`, or add "
+                    "`GEMINI_API_KEY` (or pull `llama3.2-vision` in Ollama) so I can click the player Settings gear safely."
+                ),
             }
 
         # Phase A fast deterministic system & OS commands (<1ms, zero LLM calls)
