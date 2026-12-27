@@ -374,7 +374,10 @@ class SemanticFirewall:
                     confirmation_prompt=f"Type into password/sensitive field '{label}'?",
                 )
 
-        if definition.requires_confirmation and not confirmed:
+        # prepare_message only opens the app, searches the contact, and stages the draft
+        # without sending. The actual external side effect (`send_message`) stays strictly
+        # gated behind explicit human confirmation below.
+        if definition.requires_confirmation and not confirmed and canon_tool_name != "prepare_message":
             prompt = self._build_confirmation_prompt(canon_tool_name, cleaned_args)
             return ToolValidationResult(
                 valid=True,

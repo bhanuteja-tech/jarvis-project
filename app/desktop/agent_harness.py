@@ -851,7 +851,30 @@ class AgentHarness:
         ):
             recipient = str(params.get("recipient", "")).strip()
             message_text = str(params.get("message", "")).strip()
-            res = self.messaging_controller.prepare_message(recipient, message_text)
+            platform = str(params.get("platform", "whatsapp")).strip().lower() or "whatsapp"
+            if lower_action == "send_message" and bool(params.get("confirmed")):
+                if (
+                    not self.state.pending_confirmation
+                    or self.state.pending_confirmation.get("type") != "send_message"
+                ):
+                    self.state.pending_confirmation = {
+                        "type": "send_message",
+                        "app": platform,
+                        "recipient": recipient,
+                        "message": message_text,
+                    }
+                res = self.messaging_controller.execute_confirmed_send()
+                if session is not None:
+                    session.pending_prompt = None
+                return HarnessResult(
+                    success=res.get("success", False),
+                    message=res.get("message", ""),
+                    action="send_message",
+                    details={**res, "computer_state": self.state.to_dict()},
+                )
+            res = self.messaging_controller.prepare_message(
+                recipient, message_text, app_name=platform
+            )
             if session is not None and res.get("needs_confirmation"):
                 session.pending_prompt = res.get("pending_confirmation")
             return HarnessResult(

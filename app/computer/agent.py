@@ -592,6 +592,84 @@ class LLMComputerAgent:
             tool_dur = tool_end_ts - tool_start_ts
             trace.mark("tool_end")
 
+            # Immediately after prepare_message opens the chat and stages the draft,
+            # emit ONE clean Authorize/Decline card for the real `send_message` side effect
+            # (never fall through to a misleading red "Unverified" finished badge!).
+            if (
+                tool_name == "prepare_message"
+                and harness_result.get("success")
+                and harness_result.get("needs_confirmation")
+            ):
+                recipient = str(
+                    harness_result.get("recipient") or validation.arguments.get("recipient") or ""
+                ).strip()
+                msg_body = str(
+                    harness_result.get("text")
+                    if harness_result.get("text") is not None
+                    else validation.arguments.get("message") or ""
+                )
+                platform = str(validation.arguments.get("platform") or "whatsapp").strip().lower()
+                confirm_prompt = str(
+                    harness_result.get("message")
+                    or f"Ready to send '{msg_body}' to {recipient} via {platform}. Should I send it?"
+                )
+                send_args = {
+                    "recipient": recipient,
+                    "message": msg_body,
+                    "platform": platform,
+                    "contact_verified": bool(harness_result.get("contact_verified")),
+                }
+                yield _make_agent_event(
+                    "step_done",
+                    step_id=step_id,
+                    tool=tool_name,
+                    description=f"Searched {platform.title()} for {recipient}",
+                    success=True,
+                    verified=True,
+                    confidence=1.0 if harness_result.get("contact_verified") else 0.75,
+                    reason=confirm_prompt,
+                    computer_state=self.state.to_dict(),
+                    web_context=self.state.web_context.to_dict(),
+                    task_id=task_id,
+                    generation=task_gen,
+                )
+                current_task_obj.transition_to(TaskLifecycle.WAITING_FOR_USER)
+                yield _make_agent_event(
+                    "needs_confirm",
+                    step_id=step_id,
+                    tool="send_message",
+                    description=confirm_prompt,
+                    prompt=confirm_prompt,
+                    params=send_args,
+                    task_id=task_id,
+                    generation=task_gen,
+                )
+                yield _make_agent_event(
+                    "confirmation_required",
+                    task_id=task_id,
+                    generation=task_gen,
+                    prompt=confirm_prompt,
+                    tool="send_message",
+                    arguments=send_args,
+                )
+                self.state.pending_confirmation = {
+                    "type": "send_message",
+                    "app": platform,
+                    "recipient": recipient,
+                    "message": msg_body,
+                    "tool": "send_message",
+                    "arguments": send_args,
+                    "prompt": confirm_prompt,
+                    "task_id": task_id,
+                    "step_id": step_id,
+                }
+                yield _make_agent_event(
+                    "waiting_for_user",
+                    task_id=task_id,
+                    generation=task_gen,
+                )
+                return
+
             # Brief pause for OS/DOM stabilization
             await asyncio.sleep(0.05)
 
@@ -3343,11 +3421,17 @@ class LLMComputerAgent:
                 self._current_session.active_browser = True
             return self.harness.browser_back(browser=browser)
 
+        if tool_name == "prepare_message":
+            recipient = str(arguments.get("recipient", ""))
+            message = str(arguments.get("message", ""))
+            platform = str(arguments.get("platform", "whatsapp"))
+            return self.harness.send_message(recipient, message, platform=platform, confirmed=False)
+
         if tool_name == "send_message":
-            recipient = arguments.get("recipient", "")
-            message = arguments.get("message", "")
-            platform = arguments.get("platform", "whatsapp")
-            return self.harness.send_message(recipient, message, platform=platform)
+            recipient = str(arguments.get("recipient", ""))
+            message = str(arguments.get("message", ""))
+            platform = str(arguments.get("platform", "whatsapp"))
+            return self.harness.send_message(recipient, message, platform=platform, confirmed=True)
 
         if tool_name == "browser_click":
             target = arguments.get("target", "")

@@ -155,3 +155,38 @@ def test_vscode_and_run_py_system0_routes() -> None:
     p_run = agent._system0_deterministic_decision("run python script calc/calculator.py")
     assert p_run is not None and p_run["tool"] == "run_python_script"
     assert p_run["arguments"]["path"] == "calc/calculator.py"
+
+
+def test_firewall_allows_prepare_message_but_gates_send_message() -> None:
+    fw = SemanticFirewall()
+    args = {"recipient": "Lohith", "message": "hi", "platform": "whatsapp"}
+    v_prep = fw.validate_tool_call("prepare_message", args, context={})
+    assert v_prep.valid is True
+    assert v_prep.requires_confirmation is False
+
+    v_send = fw.validate_tool_call("send_message", args, context={})
+    assert v_send.valid is True
+    assert v_send.requires_confirmation is True
+
+    v_send_ok = fw.validate_tool_call("send_message", args, context={}, confirmed=True)
+    assert v_send_ok.valid is True
+    assert v_send_ok.requires_confirmation is False
+
+
+def test_harness_confirmed_send_executes_send_not_prepare() -> None:
+    from unittest.mock import MagicMock
+
+    from app.desktop.agent_harness import AgentHarness
+
+    state = ComputerState()
+    harness = AgentHarness(state=state)
+    harness.messaging_controller = MagicMock()
+    harness.messaging_controller.execute_confirmed_send.return_value = {
+        "success": True,
+        "action": "send_message",
+        "message": "I sent the message to Lohith in Whatsapp.",
+    }
+    res = harness.send_message("Lohith", "hi", platform="whatsapp", confirmed=True)
+    assert res["success"] is True
+    harness.messaging_controller.execute_confirmed_send.assert_called_once()
+    harness.messaging_controller.prepare_message.assert_not_called()
