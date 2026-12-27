@@ -127,15 +127,23 @@ export function ComputerControlPage({
 
   const updatePrefs = useCallback(
     (patch: Record<string, any>) => {
-      setComputerState(
-        {
-          ...(patch.mode ? { controlMode: patch.mode } : {}),
-          ...(patch.speed ? { controlSpeed: patch.speed } : {}),
-          ...(patch.privacy_mode ? { privacyMode: patch.privacy_mode } : {}),
-          ...(patch.preview_enabled !== undefined ? { previewEnabled: patch.preview_enabled } : {}),
-        },
-      )
-      sendControlCommand?.('set_control_prefs', { prefs: patch })
+      const curr = useStore.getState().computerState
+      const merged = {
+        mode: patch.mode ?? curr.controlMode ?? 'do',
+        speed: patch.speed ?? curr.controlSpeed ?? 'normal',
+        privacy_mode: patch.privacy_mode ?? curr.privacyMode ?? 'hybrid',
+        preview_enabled:
+          patch.preview_enabled !== undefined
+            ? Boolean(patch.preview_enabled)
+            : Boolean(curr.previewEnabled),
+      }
+      setComputerState({
+        controlMode: merged.mode,
+        controlSpeed: merged.speed,
+        privacyMode: merged.privacy_mode,
+        previewEnabled: merged.preview_enabled,
+      })
+      sendControlCommand?.('set_control_prefs', { prefs: merged })
     },
     [sendControlCommand, setComputerState],
   )
@@ -357,6 +365,8 @@ export function ComputerControlPage({
               </div>
 
               <select
+                id="computer-speed-select"
+                name="execution_speed"
                 aria-label="Execution speed"
                 value={controlSpeed}
                 onChange={(e) => updatePrefs({ speed: e.target.value })}
@@ -368,6 +378,8 @@ export function ComputerControlPage({
               </select>
 
               <select
+                id="computer-privacy-select"
+                name="privacy_mode"
                 aria-label="Privacy mode"
                 value={privacyMode}
                 onChange={(e) => updatePrefs({ privacy_mode: e.target.value })}

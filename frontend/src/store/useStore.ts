@@ -343,7 +343,7 @@ export const useStore = create<JarvisState>((set) => ({
   setComputerState: (updates) => set((s) => ({
     computerState: { ...s.computerState, ...updates },
   })),
-  resetComputerState: () => set({
+  resetComputerState: () => set((s) => ({
     computerState: {
       isRunning: false,
       planDescription: '',
@@ -360,10 +360,23 @@ export const useStore = create<JarvisState>((set) => ({
       timeoutSeconds: null,
       dangerLevel: null,
       blastRadius: null,
+      // Preserve session-level live control preferences & undo stack across tasks.
+      controlMode: s.computerState.controlMode || 'do',
+      controlSpeed: s.computerState.controlSpeed || 'normal',
+      privacyMode: s.computerState.privacyMode || 'hybrid',
+      previewEnabled: Boolean(s.computerState.previewEnabled),
+      pausedByUser: false,
+      pauseReason: null,
+      sensitiveBlockedReason: null,
+      undoAvailable: s.computerState.undoAvailable ?? null,
+      previewFrameBase64: s.computerState.previewEnabled ? s.computerState.previewFrameBase64 : null,
+      previewFrameWidth: s.computerState.previewEnabled ? s.computerState.previewFrameWidth : null,
+      previewFrameHeight: s.computerState.previewEnabled ? s.computerState.previewFrameHeight : null,
+      cursorTarget: null,
       stepResults: [],
       latencyMetrics: null,
     }
-  }),
+  })),
 
   computerContext: {
     site: null,
