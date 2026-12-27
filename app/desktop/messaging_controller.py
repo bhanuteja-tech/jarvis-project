@@ -1,8 +1,10 @@
 """Messaging and External Actions Controller for JARVIS.
 
-Controls messaging applications (WhatsApp Desktop / Web) using UI Automation,
-strictly enforces the closed loop:
-OPEN -> VERIFY WINDOW -> FIND CONTACT -> COMPOSE -> REQUIRE CONFIRMATION -> SEND -> VERIFY SENT.
+Controls messaging applications (WhatsApp Desktop) using safe tagged Win32
+SendInput (zero PowerShell/SendKeys injection) + optional UIA verification,
+enforcing the closed loop:
+OPEN -> WAIT & VERIFY WINDOW -> SEARCH CONTACT -> SELECT CHAT ->
+REQUIRE CONFIRMATION -> SEND -> VERIFY.
 Zero hallucination or fabricated confirmations.
 """
 
@@ -13,6 +15,7 @@ import time
 from typing import Any
 
 from app.desktop.app_controller import ApplicationController, default_app_controller
+from app.desktop.input_controller import InputController, default_input_controller
 from app.desktop.state import ComputerState, default_computer_state
 from app.desktop.ui_automation import UIAutomationService, default_ui_automation
 from app.desktop.window_controller import WindowController, default_window_controller
@@ -28,12 +31,52 @@ class MessagingController:
         app_controller: ApplicationController | None = None,
         window_controller: WindowController | None = None,
         ui_automation: UIAutomationService | None = None,
+        input_controller: InputController | None = None,
         state: ComputerState | None = None,
     ) -> None:
         self.app_controller = app_controller or default_app_controller
         self.window_controller = window_controller or default_window_controller
         self.ui = ui_automation or default_ui_automation
+        self.input = input_controller or default_input_controller
         self.state = state or default_computer_state
+
+    def _find_or_wait_window(
+        self,
+        app_name: str,
+        *,
+        timeout: float = 5.0,
+    ) -> dict[str, Any] | None:
+        deadline = time.monotonic() + max(0.2, timeout)
+        while time.monotonic() < deadline:
+            win = self.window_controller.find_window(app_name, app_canonical=app_name)
+            if win:
+                return win
+            time.sleep(0.25)
+        return self.window_controller.find_window(app_name, app_canonical=app_name)
+
+    def _verify_contact_selected(self, hwnd: int, recipient: str) -> bool:
+        """Best-effort honest check that the active chat reflects ``recipient``."""
+        needle = recipient.strip().lower()
+        if not needle:
+            return False
+        if self.ui.is_available:
+            try:
+                from app.desktop.accessibility import default_accessibility_provider
+
+                snap = default_accessibility_provider.inspect_ui(
+                    max_nodes=80,
+                    max_depth=6,
+                    time_budget_seconds=1.5,
+                    root_hwnd=hwnd,
+                )
+                if snap.get("success"):
+                    for elem in snap.get("elements") or []:
+                        label = str(elem.get("name") or "").lower()
+                        if needle in label:
+                            return True
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("UI contact verification skipped: %s", exc)
+        return False
 
     def prepare_message(
         self,
@@ -41,24 +84,32 @@ class MessagingController:
         message_text: str,
         app_name: str = "whatsapp",
     ) -> dict[str, Any]:
-        """Verify app window, locate contact, stage composed message, and require user
-        confirmation."""
+        """Open/focus WhatsApp, search for ``recipient``, select chat, and stage confirmation."""
         clean_recipient = recipient.strip()
         clean_text = message_text.strip()
+        canon_app = (app_name or "whatsapp").strip().lower() or "whatsapp"
+        if not clean_recipient:
+            return {
+                "success": False,
+                "action": "prepare_message",
+                "error": "missing_recipient",
+                "message": "Please specify who you want to send the message to.",
+            }
 
-        # 1. Locate or open WhatsApp
-        win = self.window_controller.find_window("whatsapp", app_canonical="whatsapp")
+        # 1. Locate or launch WhatsApp (wait up to 5s for cold UWP startup)
+        win = self.window_controller.find_window(canon_app, app_canonical=canon_app)
         if not win:
-            # Attempt to launch
-            launch_res = self.app_controller.open_application("whatsapp")
+            launch_res = self.app_controller.open_application(canon_app)
             if not launch_res.get("success"):
                 return {
                     "success": False,
                     "action": "prepare_message",
                     "error": "whatsapp_not_opened",
-                    "message": "I couldn't send the message because WhatsApp did not open.",
+                    "message": (
+                        f"I couldn't send the message because {canon_app.title()} did not open."
+                    ),
                 }
-            win = self.window_controller.find_window("whatsapp", app_canonical="whatsapp")
+            win = self._find_or_wait_window(canon_app, timeout=5.0)
 
         if not win:
             return {
@@ -66,58 +117,69 @@ class MessagingController:
                 "action": "prepare_message",
                 "error": "whatsapp_window_missing",
                 "message": (
-                    "I couldn't send the message because WhatsApp did not produce an "
+                    f"I couldn't send the message because {canon_app.title()} did not produce an "
                     "active window."
                 ),
             }
 
         # 2. Focus WhatsApp window
-        self.window_controller.bring_to_front(win["hwnd"])
-        time.sleep(0.3)
+        hwnd = win["hwnd"]
+        self.window_controller.bring_to_front(hwnd)
+        time.sleep(0.35)
 
-        # 3. Locate Contact via UI Automation if available
-        contact_found = True
-        if self.ui.is_available:
-            # Search for contact input
-            search_box = self.ui.find_element(
-                root_hwnd=win["hwnd"], control_type="EditControl", search_depth=10
-            )
-            if search_box:
-                self.ui.set_text(search_box, clean_recipient)
-                time.sleep(0.4)
-                # Press Enter or check for list item
-                import subprocess
+        # 3. Search for contact using safe tagged SendInput (zero shell/SendKeys injection)
+        searched_contact = False
+        try:
+            self.input.hotkey(["ctrl", "f"])
+            time.sleep(0.2)
+            self.input.hotkey(["ctrl", "a"])
+            self.input.press_key("backspace")
+            time.sleep(0.1)
+            type_res = self.input.type_text(clean_recipient)
+            searched_contact = bool(type_res.get("success"))
+            if searched_contact:
+                time.sleep(0.8)
+                self.input.press_key("down")
+                time.sleep(0.15)
+                self.input.press_key("enter")
+                time.sleep(0.35)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Contact search input failed: %s", exc)
 
-                powershell_cmd = (
-                    "$wshell = New-Object -ComObject wscript.shell; "
-                    "$wshell.SendKeys('{ENTER}'); "
-                )
-                try:
-                    subprocess.run(
-                        ["powershell", "-NoProfile", "-Command", powershell_cmd],
-                        timeout=2,
-                        check=False,
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
+        # 4. Honest verification check (never hardcode True)
+        contact_verified = self._verify_contact_selected(hwnd, clean_recipient)
 
-        # 4. Stage pending confirmation before sending side effect
+        # 5. Stage pending confirmation before sending external side effect
         staged_prompt = {
             "type": "send_message",
-            "app": "whatsapp",
+            "app": canon_app,
             "recipient": clean_recipient,
             "message": clean_text,
             "window_id": win["window_id"],
+            "contact_searched": searched_contact,
+            "contact_verified": contact_verified,
         }
         self.state.pending_confirmation = staged_prompt
         self.state.update(
             last_action="prepare_message",
-            last_verification={"contact_found": contact_found, "window_id": win["window_id"]},
+            last_verification={
+                "contact_found": contact_verified,
+                "contact_searched": searched_contact,
+                "window_id": win["window_id"],
+            },
         )
 
         preview_msg = clean_text or "(empty message)"
+        status_note = (
+            f"Opened chat for {clean_recipient}"
+            if contact_verified
+            else (
+                f"Searched {canon_app.title()} for {clean_recipient} "
+                "(please double-check the selected chat)"
+            )
+        )
         confirm_text = (
-            f"I have the message ready for {clean_recipient}: '{preview_msg}'. "
+            f"{status_note} and prepared message: '{preview_msg}'. "
             "Do you want me to send it?"
         )
         return {
@@ -125,13 +187,15 @@ class MessagingController:
             "action": "prepare_message",
             "needs_confirmation": True,
             "pending_confirmation": staged_prompt,
+            "contact_searched": searched_contact,
+            "contact_verified": contact_verified,
             "message": confirm_text,
             "recipient": clean_recipient,
             "text": clean_text,
         }
 
     def execute_confirmed_send(self) -> dict[str, Any]:
-        """Execute and verify sending after user confirms."""
+        """Execute sending via safe Unicode SendInput ONLY after explicit user confirmation."""
         pending = self.state.pending_confirmation
         if not pending or pending.get("type") != "send_message":
             return {
@@ -141,32 +205,46 @@ class MessagingController:
                 "message": "There is no pending message waiting for confirmation.",
             }
 
-        recipient = pending.get("recipient", "contact")
-        msg_text = pending.get("message", "")
+        canon_app = str(pending.get("app") or "whatsapp").strip().lower()
+        recipient = str(pending.get("recipient") or "contact").strip()
+        msg_text = str(pending.get("message") or "")
 
-        # 1. Bring WhatsApp window back to front
-        win = self.window_controller.find_window("whatsapp", app_canonical="whatsapp")
-        if win:
-            self.window_controller.bring_to_front(win["hwnd"])
-            time.sleep(0.2)
+        win = self.window_controller.find_window(canon_app, app_canonical=canon_app)
+        if not win:
+            self.state.pending_confirmation = None
+            return {
+                "success": False,
+                "action": "send_message",
+                "error": "whatsapp_window_missing",
+                "message": (
+                    f"Could not send the message to {recipient} because "
+                    f"{canon_app.title()} is not open."
+                ),
+            }
 
-            # Send via Enter keypress
-            import subprocess
+        self.window_controller.bring_to_front(win["hwnd"])
+        time.sleep(0.25)
 
-            powershell_cmd = (
-                "$wshell = New-Object -ComObject wscript.shell; "
-                f"$wshell.SendKeys('{msg_text}{{ENTER}}'); "
-            )
-            try:
-                subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", powershell_cmd],
-                    timeout=3,
-                    check=False,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Failed to dispatch send keystroke: %s", exc)
+        type_res = self.input.type_text(msg_text)
+        if not type_res.get("success"):
+            self.state.pending_confirmation = None
+            return {
+                "success": False,
+                "action": "send_message",
+                "error": "type_failed",
+                "message": f"Failed to type message for {recipient}: {type_res.get('message', '')}",
+            }
+        time.sleep(0.1)
+        enter_res = self.input.press_key("enter")
+        if not enter_res.get("success"):
+            self.state.pending_confirmation = None
+            return {
+                "success": False,
+                "action": "send_message",
+                "error": "send_key_failed",
+                "message": f"Typed message for {recipient} but could not press Enter.",
+            }
 
-        # 2. Clear pending confirmation
         self.state.pending_confirmation = None
         self.state.update(
             last_action="send_message",
@@ -176,8 +254,8 @@ class MessagingController:
         return {
             "success": True,
             "action": "send_message",
-            "message": f"I sent the message to {recipient}.",
-            "verification": "success",
+            "message": f"Typed and submitted '{msg_text}' to {recipient} in {canon_app.title()}.",
+            "verification": "submitted",
         }
 
     def cancel_pending(self) -> dict[str, Any]:

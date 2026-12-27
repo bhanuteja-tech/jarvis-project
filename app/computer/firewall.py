@@ -284,6 +284,19 @@ class SemanticFirewall:
                             ),
                         )
 
+        # Gate local Python script execution behind explicit user confirmation.
+        if canon_tool_name == "run_python_script" and not confirmed:
+            script_path = str(cleaned_args.get("path") or "")
+            return ToolValidationResult(
+                valid=True,
+                tool_name=canon_tool_name,
+                arguments=cleaned_args,
+                requires_confirmation=True,
+                confirmation_prompt=(
+                    f"Run Python script '{script_path}'? Confirm to execute it locally."
+                ),
+            )
+
         # 5. External Side Effect, Dangerous Hotkey & Protected Path Check
         if canon_tool_name == "hotkey":
             from app.desktop.input_controller import (

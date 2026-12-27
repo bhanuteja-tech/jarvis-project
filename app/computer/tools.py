@@ -996,6 +996,30 @@ COMPUTER_TOOL_DEFINITIONS: list[ComputerToolDefinition] = [
         side_effect_level=SideEffectLevel.REVERSIBLE,
         verification_strategy="tool_success",
     ),
+    ComputerToolDefinition(
+        name="open_in_vscode",
+        description="Open an existing safe file or folder directly in Microsoft Visual Studio Code.",
+        parameters={
+            "path": {"type": "string", "description": "Path to file or folder to open in VS Code."},
+        },
+        required_parameters=["path"],
+        risk_level="low",
+        side_effect_level=SideEffectLevel.REVERSIBLE,
+        verification_strategy="tool_success",
+    ),
+    ComputerToolDefinition(
+        name="run_python_script",
+        description="Execute an existing safe .py file with shell=False and bounded timeout (confirmation-gated).",
+        parameters={
+            "path": {"type": "string", "description": "Path to existing .py script file."},
+            "args": {"type": "array", "description": "Optional CLI string arguments."},
+            "timeout_seconds": {"type": "number", "description": "Timeout (1-30s, default 10s)."},
+        },
+        required_parameters=["path"],
+        risk_level="high",
+        side_effect_level=SideEffectLevel.EXTERNAL_SIDE_EFFECT,
+        verification_strategy="tool_success",
+    ),
 ]
 
 COMPUTER_TOOLS_BY_NAME: dict[str, ComputerToolDefinition] = {

@@ -770,6 +770,10 @@ class LLMComputerAgent:
                             "playwright_unavailable",
                             "vision_failed",
                             "timeout",
+                            "invalid_file_type",
+                            "vscode_not_found",
+                            "whatsapp_window_missing",
+                            "whatsapp_not_opened",
                         }
                         or any(
                             phrase in err_msg_lower
@@ -1175,12 +1179,87 @@ class LLMComputerAgent:
                 "arguments": {"application": "Visual Studio Code"},
             }
 
-        if g in {"open whatsapp", "launch whatsapp"}:
+        if g in {"open whatsapp", "open my whatsapp", "launch whatsapp", "launch my whatsapp"}:
             return {
                 "decision": "tool_call",
                 "thought": "Opening WhatsApp.",
                 "tool": "open_application",
                 "arguments": {"application": "WhatsApp"},
+            }
+
+        # Natural WhatsApp messaging (general for ANY contact & ANY message):
+        # - "open my whatsapp and search for Lohith and send him hi"
+        # - "open whatsapp and then send hi to Lohith"
+        # - "send a whatsapp message to Alice saying good morning"
+        # - "send hi to Lohith on whatsapp"
+        # Always stages via prepare_message so sending stays confirmation-gated!
+        m_wa_search_send = re.search(
+            r"(?:open|launch)\s+(?:my\s+)?whatsapp\b.*?\b(?:search|find|look\s+up)\s+(?:for\s+)?([a-zA-Z0-9_.\s-]+?)\s+(?:and|,|then)\s+(?:send|type|message|say)\s+(?:(?:him|her|them)\s+)?(?:a\s+message\s+(?:saying\s+)?)?(.+)$",
+            clean_goal,
+            re.IGNORECASE,
+        )
+        if m_wa_search_send:
+            wa_rec = m_wa_search_send.group(1).strip()
+            wa_msg = re.sub(r"\s+to\s+(?:him|her|them)\b.*$", "", m_wa_search_send.group(2).strip(), flags=re.IGNORECASE).strip("'\" ")
+            if wa_rec and wa_msg:
+                return {
+                    "decision": "tool_call",
+                    "thought": f"Opening WhatsApp, searching for {wa_rec}, and staging '{wa_msg}' for confirmation.",
+                    "tool": "prepare_message",
+                    "arguments": {
+                        "recipient": wa_rec,
+                        "message": wa_msg,
+                        "platform": "whatsapp",
+                    },
+                }
+
+        m_wa_open_send = re.search(
+            r"(?:open|launch)\s+(?:my\s+)?whatsapp\s+(?:and\s+then|,\s*then|and|,|then)\s+send\s+(?:a\s+(?:message\s+)?)?(.+?)\s+to\s+([a-zA-Z0-9_.\s-]+?)(?:\s+on\s+whatsapp)?$",
+            clean_goal,
+            re.IGNORECASE,
+        )
+        if m_wa_open_send:
+            wa_msg = m_wa_open_send.group(1).strip().strip("'\"")
+            wa_rec = m_wa_open_send.group(2).strip()
+            if wa_rec and wa_msg and wa_msg.lower() not in {"message", "a message", "text"}:
+                return {
+                    "decision": "tool_call",
+                    "thought": f"Opening WhatsApp, searching for {wa_rec}, and staging '{wa_msg}' for confirmation.",
+                    "tool": "prepare_message",
+                    "arguments": {
+                        "recipient": wa_rec,
+                        "message": wa_msg,
+                        "platform": "whatsapp",
+                    },
+                }
+
+        m_open_vsc = re.match(
+            r"^open\s+(.+?)\s+in\s+(?:vs\s*code|visual\s+studio\s+code)$",
+            clean_goal,
+            re.IGNORECASE,
+        )
+        if m_open_vsc:
+            target_p = m_open_vsc.group(1).strip().strip("'\"")
+            if target_p:
+                return {
+                    "decision": "tool_call",
+                    "thought": f"Opening '{target_p}' in Visual Studio Code.",
+                    "tool": "open_in_vscode",
+                    "arguments": {"path": target_p},
+                }
+
+        m_run_py = re.match(
+            r"^run\s+(?:the\s+)?(?:python\s+(?:script|file)\s+)?(.+?\.py)$",
+            clean_goal,
+            re.IGNORECASE,
+        )
+        if m_run_py:
+            py_path = m_run_py.group(1).strip().strip("'\"")
+            return {
+                "decision": "tool_call",
+                "thought": f"Running Python script '{py_path}' (confirmation-gated).",
+                "tool": "run_python_script",
+                "arguments": {"path": py_path},
             }
 
         # 6. Filesystem Locations & Inspection
@@ -2406,6 +2485,8 @@ class LLMComputerAgent:
             "set_video_quality",
             "extract_page_items",
             "open_youtube_channel",
+            "open_in_vscode",
+            "run_python_script",
         }:
             msg = str(last_act.result.get("message") or f"{last_act.tool} completed.")
             if last_act.tool == "get_system_status" and (
@@ -2919,23 +3000,8 @@ class LLMComputerAgent:
                 "arguments": {"directory": target_dir},
             }
 
-        if "open vs code" in g or "open visual studio code" in g:
-            return {
-                "decision": "tool_call",
-                "thought": "Opening Visual Studio Code.",
-                "tool": "open_application",
-                "arguments": {"application": "Visual Studio Code"},
-            }
-
-        if "open whatsapp" in g:
-            return {
-                "decision": "tool_call",
-                "thought": "Opening WhatsApp.",
-                "tool": "open_application",
-                "arguments": {"application": "WhatsApp"},
-            }
-
-        # Structured messaging commands:
+        # Structured messaging commands (check BEFORE plain "open whatsapp"!):
+        #   "open my whatsapp and search for Lohith and send him hi"
         #   "send message to Alice saying hi"
         #   "send a whatsapp message to Alice saying hi"
         #   "text Alice saying hi"
@@ -2947,7 +3013,7 @@ class LLMComputerAgent:
         )
         if not m_msg_saying:
             m_msg_saying = re.search(
-                r"\btext\s+([a-zA-Z0-9_.\s-]+?)\s+(?:saying|that|:)\s+(.+)$",
+                r"\b(?:text|message)\s+([a-zA-Z0-9_.\s-]+?)\s+(?:saying|that|:)\s+(.+)$",
                 clean_goal,
                 re.IGNORECASE,
             )
@@ -2966,7 +3032,11 @@ class LLMComputerAgent:
                     },
                 }
 
-        m_msg = re.search(r"send\s+(.+?)\s+to\s+([a-zA-Z0-9_-]+)(?:\s|$)", clean_goal, re.IGNORECASE)
+        m_msg = re.search(
+            r"send\s+(.+?)\s+to\s+([a-zA-Z0-9_.-]+)(?:\s+on\s+whatsapp|\s|$)",
+            clean_goal,
+            re.IGNORECASE,
+        )
         if m_msg:
             msg_text = m_msg.group(1).replace("'", "").replace('"', "").strip()
             recipient = m_msg.group(2).strip()
@@ -2990,6 +3060,22 @@ class LLMComputerAgent:
                         "platform": "whatsapp",
                     },
                 }
+
+        if "open vs code" in g or "open visual studio code" in g:
+            return {
+                "decision": "tool_call",
+                "thought": "Opening Visual Studio Code.",
+                "tool": "open_application",
+                "arguments": {"application": "Visual Studio Code"},
+            }
+
+        if "open whatsapp" in g or "open my whatsapp" in g:
+            return {
+                "decision": "tool_call",
+                "thought": "Opening WhatsApp.",
+                "tool": "open_application",
+                "arguments": {"application": "WhatsApp"},
+            }
 
         if "find my resume" in g or "find resume" in g:
             return {
@@ -3533,6 +3619,18 @@ class LLMComputerAgent:
                 "text": vis.get("text"),
                 "message": vis.get("text"),
             }
+
+        if tool_name in {"open_in_vscode", "run_python_script"}:
+            from app.desktop.dev_controller import open_in_vscode, run_python_script
+
+            if tool_name == "open_in_vscode":
+                return open_in_vscode(str(arguments.get("path", "")))
+            raw_args = arguments.get("args")
+            return run_python_script(
+                str(arguments.get("path", "")),
+                args=list(raw_args) if isinstance(raw_args, list) else None,
+                timeout_seconds=float(arguments.get("timeout_seconds", 10.0)),
+            )
 
         # Playwright DOM YouTube quality, channel, and page item extraction.
         if tool_name in {"set_video_quality", "extract_page_items", "open_youtube_channel"}:
