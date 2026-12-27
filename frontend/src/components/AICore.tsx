@@ -98,6 +98,16 @@ export function AICore() {
   const [voiceError, setVoiceError] = useState<string | null>(null)
   const [liveTranscript, setLiveTranscript] = useState<string>('')
   const [micLevel, setMicLevel] = useState<number>(0)
+  const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([])
+  const [selectedMicId, setSelectedMicId] = useState<string>('')
+  const [micInfo, setMicInfo] = useState<{ label: string; muted: boolean; capturing: boolean; rms: number; ctxState: string; mode: string }>({
+    label: '',
+    muted: false,
+    capturing: false,
+    rms: 0,
+    ctxState: 'none',
+    mode: 'server',
+  })
 
   useEffect(() => {
     const unsub = continuousVoiceController.subscribeDebug((debug) => {
@@ -111,14 +121,26 @@ export function AICore() {
     return unsub
   }, [])
 
-  // Poll shared mic RMS for the live bar while voice is active (zero extra mic handles)
+  // Poll shared mic RMS + enumerate available microphones while active
   useEffect(() => {
     if (!isVoiceActive) {
       setMicLevel(0)
       return
     }
+    navigator.mediaDevices?.enumerateDevices?.()
+      .then((list) => setMicDevices(list.filter((d) => d.kind === 'audioinput')))
+      .catch(() => {})
     const timer = setInterval(() => {
       setMicLevel(continuousVoiceController.getAudioLevel())
+      const diag = continuousVoiceController.getMicDiagnostics()
+      setMicInfo({
+        label: diag.label,
+        muted: diag.muted,
+        capturing: diag.capturing,
+        rms: diag.rms,
+        ctxState: diag.ctxState,
+        mode: diag.mode,
+      })
     }, 60)
     return () => clearInterval(timer)
   }, [isVoiceActive])
@@ -211,13 +233,36 @@ export function AICore() {
       <div className="space-y-2 max-w-[260px] w-full">
         <p className="text-xs text-jarvis-light/90 leading-relaxed">{cfg.note}</p>
         {isVoiceActive && (
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
               <div
                 className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-[width] duration-75"
                 style={{ width: `${Math.max(4, Math.round(micLevel * 100))}%` }}
               />
             </div>
+            <div className="flex items-center justify-between text-[10px] text-jarvis-muted font-mono">
+              <span>{micInfo.muted ? 'MIC MUTED' : `RMS ${micInfo.rms.toFixed(3)}`}</span>
+              <span>{micInfo.ctxState}</span>
+            </div>
+            {micDevices.length > 1 && (
+              <select
+                aria-label="Select microphone input"
+                value={selectedMicId}
+                onChange={(e) => {
+                  const id = e.target.value
+                  setSelectedMicId(id)
+                  void continuousVoiceController.setMicDevice(id)
+                }}
+                className="w-full bg-jarvis-surface/70 border border-jarvis-border/50 rounded-lg px-2 py-1 text-[10px] text-jarvis-light focus:outline-none focus:border-cyan-400/50"
+              >
+                <option value="">Default microphone</option>
+                {micDevices.map((d, idx) => (
+                  <option key={d.deviceId || idx} value={d.deviceId}>
+                    {d.label || `Microphone ${idx + 1}`}
+                  </option>
+                ))}
+              </select>
+            )}
             {liveTranscript && (
               <p className="text-[11px] text-cyan-200/90 font-mono truncate" title={liveTranscript}>
                 {liveTranscript}
@@ -250,13 +295,17 @@ export function AICore() {
           <span>{isVoiceActive ? 'Stop Voice' : 'Talk to JARVIS'}</span>
         </button>
 
-        {isVoiceActive && voiceState === 'TRANSCRIBING' && (
+        {isVoiceActive && micInfo.mode === 'server' && (
           <button
             type="button"
-            onClick={() => continuousVoiceController.sendNow()}
-            className="inline-flex items-center gap-1 px-3 py-2 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 hover:bg-emerald-500/25 transition-all cursor-pointer"
+            onClick={() => continuousVoiceController.toggleManualCapture()}
+            className={`px-3 py-2 rounded-full text-xs font-medium border transition-all cursor-pointer ${
+              micInfo.capturing
+                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40 hover:bg-emerald-500/30'
+                : 'bg-sky-500/15 text-sky-300 border-sky-400/35 hover:bg-sky-500/25'
+            }`}
           >
-            <span>Send Now</span>
+            <span>{micInfo.capturing ? 'Send Speech' : 'Record Now'}</span>
           </button>
         )}
 

@@ -114,7 +114,12 @@ export class ContinuousVoiceController {
   private micStream: MediaStream | null = null
   private audioCtx: AudioContext | null = null
   private analyser: AnalyserNode | null = null
+  private silentSink: GainNode | null = null
   private vadFreqData: Uint8Array<ArrayBuffer> | null = null
+  private selectedDeviceId = ''
+  private activeMicLabel = ''
+  private activeMicMuted = false
+  private lastRms = 0
   private vadTimer: any = null
   private mediaRecorder: MediaRecorder | null = null
   private recordedChunks: Blob[] = []
@@ -174,6 +179,44 @@ export class ContinuousVoiceController {
   /** Live smoothed mic RMS [0..1] for NeuralOrb visualization (zero extra mic handles). */
   public getAudioLevel(): number {
     return this.currentAudioLevel
+  }
+
+  public getMicDiagnostics(): {
+    deviceId: string
+    label: string
+    muted: boolean
+    rms: number
+    ctxState: string
+    capturing: boolean
+    mode: 'server' | 'browser'
+  } {
+    return {
+      deviceId: this.selectedDeviceId,
+      label: this.activeMicLabel,
+      muted: this.activeMicMuted,
+      rms: this.lastRms,
+      ctxState: this.audioCtx?.state || 'none',
+      capturing: this.isCapturingUtterance,
+      mode: this.sttMode,
+    }
+  }
+
+  /** Switch live microphone input (e.g. Realtek Array vs External Mic). */
+  public async setMicDevice(deviceId: string): Promise<void> {
+    this.selectedDeviceId = deviceId
+    if (this.isActive && this.sttMode === 'server') {
+      await this.startServerVadLoop()
+    }
+  }
+
+  /** Manual push-to-talk / force-send bypassing auto-VAD if a mic is very quiet. */
+  public toggleManualCapture(): void {
+    if (!this.isActive || this.sttMode !== 'server') return
+    if (this.isCapturingUtterance) {
+      this.finishUtteranceRecording()
+    } else if (!this.isUploadingUtterance) {
+      this.beginUtteranceRecording(Date.now())
+    }
   }
 
   /** Manually flush the current utterance (or force-start/stop capture). */
@@ -397,13 +440,23 @@ export class ContinuousVoiceController {
         this.abortForError('Microphone API is not available in this browser.')
         return false
       }
-      this.micStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      })
+      const audioConstraint: MediaTrackConstraints = this.selectedDeviceId
+        ? { deviceId: { exact: this.selectedDeviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: true }
+        : { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      this.micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint })
+      const track = this.micStream.getAudioTracks()[0]
+      this.activeMicLabel = track?.label || 'Default microphone'
+      this.activeMicMuted = Boolean(track?.muted)
+      if (track) {
+        track.onmute = () => {
+          this.activeMicMuted = true
+          this.addEvent('MIC_MUTED', track.label || 'mic')
+        }
+        track.onunmute = () => {
+          this.activeMicMuted = false
+          this.addEvent('MIC_UNMUTED', track.label || 'mic')
+        }
+      }
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
       this.audioCtx = new AudioCtx()
       if (this.audioCtx.state === 'suspended') {
@@ -412,7 +465,13 @@ export class ContinuousVoiceController {
       const source = this.audioCtx.createMediaStreamSource(this.micStream)
       this.analyser = this.audioCtx.createAnalyser()
       this.analyser.fftSize = 512
+      // Connect through a zero-gain sink to destination so Chromium/Comet
+      // ALWAYS pulls frames through the Web Audio graph without feedback!
+      this.silentSink = this.audioCtx.createGain()
+      this.silentSink.gain.value = 0
       source.connect(this.analyser)
+      this.analyser.connect(this.silentSink)
+      this.silentSink.connect(this.audioCtx.destination)
       this.vadFreqData = new Uint8Array(new ArrayBuffer(this.analyser.fftSize))
     } catch (err: any) {
       if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
@@ -460,12 +519,22 @@ export class ContinuousVoiceController {
       this.micStream.getTracks().forEach((t) => t.stop())
       this.micStream = null
     }
+    if (this.silentSink) {
+      try {
+        this.silentSink.disconnect()
+      } catch {
+        // ignore
+      }
+      this.silentSink = null
+    }
     if (this.audioCtx) {
       this.audioCtx.close().catch(() => {})
       this.audioCtx = null
     }
     this.analyser = null
     this.vadFreqData = null
+    this.lastRms = 0
+    this.activeMicMuted = false
     this.recognitionRunning = false
     this.currentAudioLevel = 0
   }
@@ -473,6 +542,9 @@ export class ContinuousVoiceController {
   private pollVadFrame(): void {
     if (!this.isActive || this.userExplicitlyStopped || !this.analyser || !this.vadFreqData) {
       return
+    }
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      void this.audioCtx.resume().catch(() => {})
     }
     // TRUE time-domain RMS (fixes full-spectrum FFT average missing 300-3400Hz speech!)
     this.analyser.getByteTimeDomainData(this.vadFreqData)
@@ -482,8 +554,9 @@ export class ContinuousVoiceController {
       sumSq += sample * sample
     }
     const rms = Math.sqrt(sumSq / this.vadFreqData.length)
-    // Scale for orb & UI mic bar visibility (normal speech ~0.03-0.2 -> 0.25-1.0)
-    this.currentAudioLevel = Math.min(1, rms * 8.0)
+    this.lastRms = rms
+    // Scale for orb & UI mic bar visibility (normal speech ~0.02-0.2 -> 0.16-1.0)
+    this.currentAudioLevel = Math.min(1, rms * 10.0)
 
     // Never record Jarvis's own voice while speaking, uploading, or executing
     if (this.state !== 'LISTENING' && this.state !== 'TRANSCRIBING') {
@@ -492,7 +565,7 @@ export class ContinuousVoiceController {
     if (this.isUploadingUtterance) return
 
     const now = Date.now()
-    const speechThreshold = Math.max(0.014, Math.min(0.055, this.noiseFloor * 2.2))
+    const speechThreshold = Math.max(0.010, Math.min(0.05, this.noiseFloor * 2.1))
 
     if (!this.isCapturingUtterance) {
       if (rms < speechThreshold) {

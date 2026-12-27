@@ -12,6 +12,7 @@ import httpx
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 
 from app.config.settings import Settings, get_settings
+from app.voice.stt import LocalSttError, LocalWhisperSttEngine, default_whisper_engine
 from app.voice.tts import KokoroTtsEngine, KokoroTtsError, clean_text_for_tts, default_kokoro_engine
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,10 @@ def _get_kokoro_engine(request: Request) -> KokoroTtsEngine:
     return getattr(request.app.state, "kokoro_engine", None) or default_kokoro_engine
 
 
+def _get_whisper_engine(request: Request) -> LocalWhisperSttEngine:
+    return getattr(request.app.state, "whisper_engine", None) or default_whisper_engine
+
+
 def _elevenlabs_key(request: Request) -> str:
     settings = _get_settings(request)
     return (
@@ -62,9 +67,23 @@ async def voice_capabilities(request: Request) -> dict[str, Any]:
     settings = _get_settings(request)
     has_key = bool(_elevenlabs_key(request))
     kokoro_status = _get_kokoro_engine(request).status(settings)
+    whisper_status = _get_whisper_engine(request).status(settings)
+    whisper_ready = bool(whisper_status.get("available"))
+    el_stt_ready = bool(has_key and settings.elevenlabs_stt_fallback_enabled)
+    if settings.stt_provider == "elevenlabs" and has_key:
+        active_stt = "elevenlabs_scribe"
+    elif settings.stt_provider == "faster_whisper" and whisper_ready:
+        active_stt = "faster_whisper"
+    elif el_stt_ready:
+        active_stt = "elevenlabs_scribe"
+    else:
+        active_stt = "browser"
     return {
-        "stt_available": has_key,
-        "stt_provider": "elevenlabs_scribe" if has_key else "browser",
+        "stt_available": active_stt != "browser",
+        "stt_provider": active_stt,
+        "whisper_available": whisper_ready,
+        "whisper_model": settings.whisper_model,
+        "elevenlabs_stt_available": el_stt_ready,
         "tts_provider": settings.tts_provider,
         "tts_fallback_enabled": bool(settings.tts_fallback_enabled),
         "kokoro_available": bool(kokoro_status.get("available")),
@@ -74,43 +93,27 @@ async def voice_capabilities(request: Request) -> dict[str, Any]:
     }
 
 
-@router.post("/api/voice/stt")
-async def speech_to_text(
+async def _transcribe_elevenlabs(
     request: Request,
-    file: Annotated[UploadFile, File(...)],
+    *,
+    filename: str,
+    audio_bytes: bytes,
+    content_type: str,
+    fallback_from: str | None = None,
 ) -> dict[str, Any]:
-    """Transcribe a short audio clip via ElevenLabs Scribe v2."""
     api_key = _elevenlabs_key(request)
     if not api_key:
         raise HTTPException(
             status_code=503,
             detail={"code": "no_voice_key", "message": "ElevenLabs API key is not configured"},
         )
-
-    raw_ct = (file.content_type or "audio/webm").split(";")[0].strip().lower()
-    if raw_ct not in _ALLOWED_AUDIO_TYPES:
-        raw_ct = "audio/webm"
-
-    audio_bytes = await file.read(_MAX_STT_BYTES + 1)
-    if not audio_bytes:
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "empty_audio", "message": "Audio upload was empty"},
-        )
-    if len(audio_bytes) > _MAX_STT_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail={"code": "audio_too_large", "message": "Audio upload exceeds 10 MB limit"},
-        )
-
-    filename = (file.filename or "utterance.webm").strip() or "utterance.webm"
     transport = getattr(request.app.state, "voice_http_transport", None)
     try:
         async with httpx.AsyncClient(timeout=20.0, transport=transport) as client:
             resp = await client.post(
                 "https://api.elevenlabs.io/v1/speech-to-text",
                 headers={"xi-api-key": api_key},
-                files={"file": (filename, audio_bytes, raw_ct)},
+                files={"file": (filename, audio_bytes, content_type)},
                 data={"model_id": "scribe_v2"},
             )
     except httpx.HTTPError as exc:
@@ -137,17 +140,103 @@ async def speech_to_text(
     transcript = str(data.get("text") or "").strip()
     dur = float(data.get("audio_duration_secs") or 0.0)
     logger.info(
-        "Voice STT ok bytes=%d chars=%d dur=%.2fs",
+        "Voice STT elevenlabs ok bytes=%d chars=%d dur=%.2fs fallback_from=%s",
         len(audio_bytes),
         len(transcript),
         dur,
+        fallback_from or "",
     )
-    return {
+    out: dict[str, Any] = {
         "text": transcript,
         "language_code": str(data.get("language_code") or "en"),
         "audio_duration_secs": dur,
         "provider": "elevenlabs_scribe",
     }
+    if fallback_from:
+        out["fallback_from"] = fallback_from
+    return out
+
+
+@router.post("/api/voice/stt")
+async def speech_to_text(
+    request: Request,
+    file: Annotated[UploadFile, File(...)],
+) -> dict[str, Any]:
+    """Transcribe audio via free local faster-whisper first, then optional ElevenLabs Scribe."""
+    settings = _get_settings(request)
+    raw_ct = (file.content_type or "audio/webm").split(";")[0].strip().lower()
+    if raw_ct not in _ALLOWED_AUDIO_TYPES:
+        raw_ct = "audio/webm"
+
+    audio_bytes = await file.read(_MAX_STT_BYTES + 1)
+    if not audio_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "empty_audio", "message": "Audio upload was empty"},
+        )
+    if len(audio_bytes) > _MAX_STT_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail={"code": "audio_too_large", "message": "Audio upload exceeds 10 MB limit"},
+        )
+
+    filename = (file.filename or "utterance.webm").strip() or "utterance.webm"
+
+    if settings.stt_provider == "elevenlabs":
+        return await _transcribe_elevenlabs(
+            request,
+            filename=filename,
+            audio_bytes=audio_bytes,
+            content_type=raw_ct,
+        )
+
+    if settings.stt_provider == "browser":
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "server_stt_disabled",
+                "message": "Configured STT_PROVIDER is browser (client-side only)",
+            },
+        )
+
+    # Primary: FREE local faster-whisper (CPU int8, tiny.en — ideal for 8 GB RAM)
+    t0 = time.perf_counter()
+    whisper_engine = _get_whisper_engine(request)
+    try:
+        result = await asyncio.wait_for(
+            asyncio.to_thread(
+                whisper_engine.transcribe,
+                audio_bytes,
+                filename=filename,
+                settings=settings,
+            ),
+            timeout=25.0,
+        )
+        latency_ms = round((time.perf_counter() - t0) * 1000)
+        logger.info(
+            "Voice STT faster_whisper ok bytes=%d chars=%d dur=%.2fs latency_ms=%d",
+            len(audio_bytes),
+            len(result.get("text") or ""),
+            float(result.get("audio_duration_secs") or 0.0),
+            latency_ms,
+        )
+        return result
+    except (TimeoutError, LocalSttError) as exc:
+        err_code = "whisper_timeout" if isinstance(exc, TimeoutError) else exc.code
+        can_fallback = bool(settings.elevenlabs_stt_fallback_enabled and _elevenlabs_key(request))
+        if not can_fallback:
+            raise HTTPException(
+                status_code=504 if isinstance(exc, TimeoutError) else 503,
+                detail={"code": err_code, "message": str(exc)},
+            ) from exc
+        logger.warning("Local Whisper STT failed (%s); falling back to ElevenLabs Scribe", err_code)
+        return await _transcribe_elevenlabs(
+            request,
+            filename=filename,
+            audio_bytes=audio_bytes,
+            content_type=raw_ct,
+            fallback_from="faster_whisper",
+        )
 
 
 async def _synthesize_kokoro(

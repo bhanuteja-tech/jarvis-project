@@ -77,6 +77,13 @@ class Settings(BaseSettings):
     kokoro_timeout_seconds: float = Field(default=25.0, ge=1.0, le=120.0)
     elevenlabs_tts_fallback_enabled: bool = True
 
+    # --- STT configuration (free local faster-whisper -> optional ElevenLabs) -
+    stt_provider: str = "faster_whisper"
+    whisper_model: str = "tiny.en"
+    whisper_device: str = "cpu"
+    whisper_compute_type: str = "int8"
+    elevenlabs_stt_fallback_enabled: bool = True
+
     career_fetch_timeout_seconds: float = Field(default=20.0, gt=0)
     career_max_attempts: int = Field(default=2, ge=1, le=10)
     career_max_bytes: int = Field(default=2_000_000, ge=10_000)
@@ -300,6 +307,15 @@ class Settings(BaseSettings):
             raise RuntimeError(
                 "PRODUCTION SAFETY ERROR: JARVIS_ALLOW_UNAUTHENTICATED must be false in production."
             )
+
+    @field_validator("stt_provider")
+    @classmethod
+    def _normalize_stt_provider(cls, value: str) -> str:
+        normalized = (value or "faster_whisper").strip().lower()
+        allowed = {"faster_whisper", "elevenlabs", "browser"}
+        if normalized not in allowed:
+            raise ValueError(f"stt_provider must be one of {sorted(allowed)}")
+        return normalized
 
     @field_validator("tts_provider")
     @classmethod
