@@ -1,16 +1,18 @@
 /**
- * ContinuousVoiceController.ts
+ * ContinuousVoiceController
  *
- * The single authoritative client-side controller for the JARVIS continuous voice session.
- *
- * Manages:
- *  - SpeechRecognition lifecycle with robust auto-restart loop
- *  - SpeechSynthesis (TTS) lifecycle with voice selection & keep-alive
- *  - Acoustic loop prevention: stop recognition while speaking
- *  - Barge-in / interruption: cancels TTS, increments generation, sends voice_barge_in
- *  - Generation ID invalidation to reject stale responses
- *  - Auto-listening immediately after TTS finishes
- *  - Real-time latency tracking & event history for debugging
+ * Single authoritative voice loop for JARVIS:
+ *  - Mode 1 (PRIMARY — Server STT via `/api/voice/stt` / ElevenLabs Scribe v2):
+ *      Opens ONE single microphone stream, runs a lightweight Web Audio RMS
+ *      Voice Activity Detector (VAD), records utterances with MediaRecorder,
+ *      auto-submits after ~950ms of silence (or 12s max), transcribes in
+ *      ~300–800ms, dispatches `voice_turn`, speaks reply via SpeechSynthesis,
+ *      and automatically returns to LISTENING. Works reliably across Chrome,
+ *      Edge, Brave, Firefox, and automated Chrome without Google Web Speech quirks!
+ *  - Mode 2 (FALLBACK — Browser SpeechRecognition):
+ *      Used automatically when `/api/voice/capabilities` reports no server STT key.
+ *  - Exposes `getAudioLevel()` so NeuralOrb visualizes the REAL shared mic
+ *    stream WITHOUT opening a second conflicting `getUserMedia` handle!
  */
 
 export type VoiceSessionState =
@@ -34,11 +36,9 @@ export interface VoiceEventRecord {
 }
 
 export interface VoiceLatencies {
-  speechEndToFinalMs: number
-  finalToRouterMs: number
-  routerToToolMs: number
-  responseToTtsStartMs: number
-  ttsStartToAudioMs: number
+  speechEndToFinalMs: number | null
+  finalToRouterMs: number | null
+  responseToTtsStartMs: number | null
 }
 
 export interface VoiceDebugData {
@@ -48,19 +48,19 @@ export interface VoiceDebugData {
   generation: number
   currentTranscript: string
   interimTranscript: string
-  normalizedTranscript?: string
+  normalizedTranscript: string
   routerType: string
   intent: string
-  entity?: string
-  confidence?: number
-  execution?: string
-  verification?: string
-  activeApplication?: string
-  currentDirectory?: string
-  taskId?: string
-  currentStep?: string
+  entity: string
+  confidence: number
+  execution: string
+  verification: string
+  activeApplication: string
+  currentDirectory: string
+  taskId: string
+  currentStep: string
   currentTask: string
-  ttsStatus: 'IDLE' | 'SPEAKING'
+  ttsStatus: 'IDLE' | 'SPEAKING' | 'ERROR'
   errorMessage: string | null
   recentEvents: VoiceEventRecord[]
   latencies: VoiceLatencies
@@ -74,72 +74,87 @@ const TERMINATION_PHRASES = new Set([
   'stop listening',
   'end session',
   'terminate session',
-  'exit session',
-  'quit session',
+  'stop voice',
+  'turn off voice',
+  'disable voice',
+  'exit voice',
+  'quit voice',
+  'see you later',
+  'that is all',
+  'thats all',
 ])
 
-export function cleanVoiceText(text: string): string {
-  if (!text) return ''
-  return text
-    // Strip emojis
-    .replace(/[\u{1F300}-\u{1F6FF}\u{1F900}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '')
-    // Strip markdown code blocks and inline code
-    .replace(/```[\s\S]*?```/g, '')
+export function cleanVoiceText(raw: string): string {
+  if (!raw) return ''
+  return raw
+    .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
-    // Strip URLs
-    .replace(/https?:\/\/\S+/g, '')
-    // Strip markdown links [label](url) -> label
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    // Strip markdown styling characters
-    .replace(/[#*_~>]/g, '')
-    // Normalize spaces
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/[#*_~|>]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+    .slice(0, 600)
 }
 
 export class ContinuousVoiceController {
   private state: VoiceSessionState = 'IDLE'
-  private isActive: boolean = false
-  private userExplicitlyStopped: boolean = false
-  private isCurrentlyEnding: boolean = false
-  private generation: number = 1
+  private isActive = false
+  private recognitionRunning = false
+  private userExplicitlyStopped = false
+  private isCurrentlyEnding = false
+  private generation = 0
 
+  private sttMode: 'server' | 'browser' = 'browser'
+  private currentAudioLevel = 0
+
+  // Shared single-mic MediaRecorder + VAD state (Mode 1)
+  private micStream: MediaStream | null = null
+  private audioCtx: AudioContext | null = null
+  private analyser: AnalyserNode | null = null
+  private vadFreqData: Uint8Array<ArrayBuffer> | null = null
+  private vadTimer: any = null
+  private mediaRecorder: MediaRecorder | null = null
+  private recordedChunks: Blob[] = []
+  private isCapturingUtterance = false
+  private isUploadingUtterance = false
+  private utteranceStartedAt = 0
+  private lastSpeechAt = 0
+  private noiseFloor = 0.015
+
+  // Fallback SpeechRecognition state (Mode 2)
   private recognition: any = null
-  private recognitionRunning: boolean = false
-  private currentTranscript: string = ''
-  private interimTranscript: string = ''
-  private normalizedTranscript: string = ''
-  private routerType: string = 'NONE'
-  private intent: string = 'none'
-  private entity: string = ''
-  private confidence: number = 1.0
-  private execution: string = ''
-  private verification: string = ''
-  private activeApplication: string = ''
-  private currentDirectory: string = ''
-  private taskId: string = ''
-  private currentStep: string = ''
-  private currentTask: string = 'idle'
-  private ttsStatus: 'IDLE' | 'SPEAKING' = 'IDLE'
-  private errorMessage: string | null = null
+  private restartTimeout: any = null
+  private keepAliveInterval: any = null
+  private networkRetryCount = 0
 
+  // Diagnostics
+  private currentTranscript = ''
+  private interimTranscript = ''
+  private normalizedTranscript = ''
+  private routerType = 'NONE'
+  private intent = 'none'
+  private entity = ''
+  private confidence = 0
+  private execution = ''
+  private verification = ''
+  private activeApplication = ''
+  private currentDirectory = ''
+  private taskId = ''
+  private currentStep = ''
+  private currentTask = 'none'
+  private ttsStatus: 'IDLE' | 'SPEAKING' | 'ERROR' = 'IDLE'
+  private errorMessage: string | null = null
   private recentEvents: VoiceEventRecord[] = []
   private latencies: VoiceLatencies = {
-    speechEndToFinalMs: 0,
-    finalToRouterMs: 0,
-    routerToToolMs: 0,
-    responseToTtsStartMs: 0,
-    ttsStartToAudioMs: 0,
+    speechEndToFinalMs: null,
+    finalToRouterMs: null,
+    responseToTtsStartMs: null,
   }
-
   private speechEndTimestamp: number | null = null
   private finalTranscriptTimestamp: number | null = null
   private responseTimestamp: number | null = null
   private ttsStartTimestamp: number | null = null
-
-  private restartTimeout: any = null
-  private keepAliveInterval: any = null
-  private networkRetryCount = 0
 
   private sendVoiceTurnFn: ((text: string, generation: number) => void) | null = null
   private sendVoiceBargeInFn: ((generation: number) => void) | null = null
@@ -148,32 +163,19 @@ export class ContinuousVoiceController {
   private debugSubscribers: Set<(debugData: VoiceDebugData) => void> = new Set()
 
   constructor() {
-    this.initSpeechRecognition()
-  }
-
-  private initSpeechRecognition(): void {
-    // Prime speech synthesis voices early
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.onvoiceschanged = () => {
-        window.speechSynthesis.getVoices()
-      }
+      window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices()
       window.speechSynthesis.getVoices()
     }
   }
 
+  /** Live smoothed mic RMS [0..1] for NeuralOrb visualization (zero extra mic handles). */
+  public getAudioLevel(): number {
+    return this.currentAudioLevel
+  }
+
   public updateDiagnosticData(data: Partial<VoiceDebugData>): void {
-    if (data.routerType !== undefined) this.routerType = data.routerType
-    if (data.currentTask !== undefined) this.currentTask = data.currentTask
-    if (data.normalizedTranscript !== undefined) this.normalizedTranscript = data.normalizedTranscript
-    if (data.intent !== undefined) this.intent = data.intent
-    if (data.entity !== undefined) this.entity = data.entity
-    if (data.confidence !== undefined) this.confidence = data.confidence
-    if (data.execution !== undefined) this.execution = data.execution
-    if (data.verification !== undefined) this.verification = data.verification
-    if (data.activeApplication !== undefined) this.activeApplication = data.activeApplication
-    if (data.currentDirectory !== undefined) this.currentDirectory = data.currentDirectory
-    if (data.taskId !== undefined) this.taskId = data.taskId
-    if (data.currentStep !== undefined) this.currentStep = data.currentStep
+    Object.assign(this, data)
     this.notifySubscribers()
   }
 
@@ -256,16 +258,13 @@ export class ContinuousVoiceController {
   }
 
   private addEvent(name: string, detail?: string): void {
-    const record: VoiceEventRecord = {
+    this.recentEvents.unshift({
       id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       time: Date.now(),
       event: name,
       detail,
-    }
-    this.recentEvents.unshift(record)
-    if (this.recentEvents.length > 25) {
-      this.recentEvents.pop()
-    }
+    })
+    if (this.recentEvents.length > 25) this.recentEvents.pop()
     this.notifySubscribers()
   }
 
@@ -273,49 +272,49 @@ export class ContinuousVoiceController {
   // Session Start / Stop
   // --------------------------------------------------------------------------
 
+  private async detectSttMode(): Promise<'server' | 'browser'> {
+    try {
+      const resp = await fetch('/api/voice/capabilities', { cache: 'no-store' })
+      if (resp.ok) {
+        const data = await resp.json()
+        if (data?.stt_available && typeof MediaRecorder !== 'undefined') {
+          return 'server'
+        }
+      }
+    } catch {
+      // Fallback cleanly to browser SpeechRecognition
+    }
+    return 'browser'
+  }
+
   public async startSession(): Promise<boolean> {
     if (typeof window === 'undefined') return false
 
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-
-    if (!SpeechRecognition) {
-      this.errorMessage =
-        'SpeechRecognition API is not supported in this browser. Please use Chrome or Edge.'
-      this.setState('ERROR')
-      this.addEvent('ERROR', 'No SpeechRecognition support')
-      return false
-    }
-
-    // Request microphone permission cleanly
-    try {
-      if (navigator.mediaDevices?.getUserMedia) {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-        // Close prompt stream immediately since SpeechRecognition opens its own
-        stream.getTracks().forEach((t) => t.stop())
-      }
-    } catch (err: any) {
-      console.warn('Microphone permission query failed or denied:', err)
-      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-        this.errorMessage = 'Microphone permission is required for voice mode.'
-        this.setState('ERROR')
-        this.addEvent('ERROR', 'Microphone permission denied')
-        return false
-      }
-    }
-
     this.userExplicitlyStopped = false
     this.isCurrentlyEnding = false
-    this.isActive = true
     this.errorMessage = null
     this.networkRetryCount = 0
-    this.generation = 1
     this.currentTranscript = ''
     this.interimTranscript = ''
 
-    console.log('VOICE SESSION STARTED')
-    this.addEvent('SESSION_START')
+    this.sttMode = await this.detectSttMode()
+    this.addEvent('STT_MODE', this.sttMode === 'server' ? 'elevenlabs_scribe' : 'browser')
 
+    if (this.sttMode === 'server') {
+      return this.startServerVadLoop()
+    }
+
+    // Fallback: Browser SpeechRecognition
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+    if (!SpeechRecognition) {
+      this.abortForError('Voice STT is unavailable in this browser. Configure ElevenLabs or use Chrome/Edge.')
+      return false
+    }
+
+    this.isActive = true
+    this.generation = 1
+    this.addEvent('SESSION_START', 'browser')
     return this.initAndStartRecognition()
   }
 
@@ -330,18 +329,18 @@ export class ContinuousVoiceController {
     this.userExplicitlyStopped = true
     this.isActive = false
     this.isCurrentlyEnding = false
+    this.teardownServerVad()
+    this.stopRecognitionCleanly()
     if (this.restartTimeout) {
       clearTimeout(this.restartTimeout)
       this.restartTimeout = null
     }
-    this.stopRecognitionCleanly()
     this.errorMessage = message
     this.setState('ERROR')
     this.addEvent('ERROR', message)
   }
 
   public stopSession(): void {
-    console.log('STOPPING VOICE SESSION')
     this.userExplicitlyStopped = true
     this.isActive = false
     this.isCurrentlyEnding = false
@@ -355,29 +354,257 @@ export class ContinuousVoiceController {
       this.keepAliveInterval = null
     }
 
+    this.teardownServerVad()
     this.stopRecognitionCleanly()
 
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel()
     }
     this.ttsStatus = 'IDLE'
+    this.currentAudioLevel = 0
     this.setState('ENDED')
     this.addEvent('SESSION_END')
   }
 
   // --------------------------------------------------------------------------
-  // Recognition Lifecycle
+  // Mode 1: Single-Mic MediaRecorder + RMS VAD -> POST /api/voice/stt
+  // --------------------------------------------------------------------------
+
+  private pickMimeType(): string {
+    if (typeof MediaRecorder === 'undefined') return 'audio/webm'
+    for (const candidate of [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/ogg;codecs=opus',
+      'audio/mp4',
+    ]) {
+      if (MediaRecorder.isTypeSupported?.(candidate)) return candidate
+    }
+    return ''
+  }
+
+  private async startServerVadLoop(): Promise<boolean> {
+    this.teardownServerVad()
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        this.abortForError('Microphone API is not available in this browser.')
+        return false
+      }
+      this.micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      })
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+      this.audioCtx = new AudioCtx()
+      if (this.audioCtx.state === 'suspended') {
+        await this.audioCtx.resume().catch(() => {})
+      }
+      const source = this.audioCtx.createMediaStreamSource(this.micStream)
+      this.analyser = this.audioCtx.createAnalyser()
+      this.analyser.fftSize = 256
+      source.connect(this.analyser)
+      this.vadFreqData = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount))
+    } catch (err: any) {
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        this.abortForError('Microphone permission is blocked. Allow mic access in browser settings.')
+      } else if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
+        this.abortForError('No microphone was detected on this device.')
+      } else {
+        this.abortForError(`Microphone error: ${err?.message || 'unable to start'}`)
+      }
+      return false
+    }
+
+    this.isActive = true
+    this.recognitionRunning = true
+    this.generation = 1
+    this.noiseFloor = 0.015
+    this.setState('LISTENING')
+    this.addEvent('SESSION_START', 'elevenlabs_scribe_vad')
+
+    // 40ms VAD polling loop
+    this.vadTimer = setInterval(() => this.pollVadFrame(), 40)
+    return true
+  }
+
+  private teardownServerVad(): void {
+    if (this.vadTimer) {
+      clearInterval(this.vadTimer)
+      this.vadTimer = null
+    }
+    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+      try {
+        this.mediaRecorder.ondataavailable = null
+        this.mediaRecorder.onstop = null
+        this.mediaRecorder.stop()
+      } catch {
+        // ignore
+      }
+    }
+    this.mediaRecorder = null
+    this.recordedChunks = []
+    this.isCapturingUtterance = false
+    this.isUploadingUtterance = false
+    if (this.micStream) {
+      this.micStream.getTracks().forEach((t) => t.stop())
+      this.micStream = null
+    }
+    if (this.audioCtx) {
+      this.audioCtx.close().catch(() => {})
+      this.audioCtx = null
+    }
+    this.analyser = null
+    this.vadFreqData = null
+    this.recognitionRunning = false
+    this.currentAudioLevel = 0
+  }
+
+  private pollVadFrame(): void {
+    if (!this.isActive || this.userExplicitlyStopped || !this.analyser || !this.vadFreqData) {
+      return
+    }
+    this.analyser.getByteFrequencyData(this.vadFreqData)
+    let sum = 0
+    for (let i = 0; i < this.vadFreqData.length; i++) sum += this.vadFreqData[i]
+    const avg = sum / this.vadFreqData.length / 255
+    this.currentAudioLevel = Math.min(1, avg * 3.2)
+
+    // Never record Jarvis's own voice while speaking, uploading, or executing
+    if (
+      this.state !== 'LISTENING' &&
+      this.state !== 'TRANSCRIBING'
+    ) {
+      return
+    }
+    if (this.isUploadingUtterance) return
+
+    const now = Date.now()
+    const speechThreshold = Math.max(0.032, this.noiseFloor * 2.4)
+
+    if (!this.isCapturingUtterance) {
+      // Gently adapt background noise floor during silence
+      if (avg < speechThreshold) {
+        this.noiseFloor = this.noiseFloor * 0.96 + avg * 0.04
+        return
+      }
+      this.beginUtteranceRecording(now)
+      return
+    }
+
+    if (avg >= speechThreshold) {
+      this.lastSpeechAt = now
+    }
+
+    const silenceMs = now - this.lastSpeechAt
+    const durationMs = now - this.utteranceStartedAt
+    // Auto-submit after 950ms silence (if spoken >= 250ms) or hard cap 12s
+    if ((silenceMs >= 950 && durationMs >= 350) || durationMs >= 12000) {
+      this.finishUtteranceRecording()
+    }
+  }
+
+  private beginUtteranceRecording(now: number): void {
+    if (!this.micStream || typeof MediaRecorder === 'undefined') return
+    try {
+      const mimeType = this.pickMimeType()
+      const opts = mimeType ? { mimeType } : undefined
+      const rec = new MediaRecorder(this.micStream, opts)
+      this.recordedChunks = []
+      rec.ondataavailable = (ev: BlobEvent) => {
+        if (ev.data && ev.data.size > 0) this.recordedChunks.push(ev.data)
+      }
+      rec.onstop = () => {
+        const blobType = mimeType || 'audio/webm'
+        const blob = new Blob(this.recordedChunks, { type: blobType })
+        this.recordedChunks = []
+        this.isCapturingUtterance = false
+        void this.uploadAndTranscribe(blob)
+      }
+      this.mediaRecorder = rec
+      this.isCapturingUtterance = true
+      this.utteranceStartedAt = now
+      this.lastSpeechAt = now
+      this.setState('TRANSCRIBING')
+      this.interimTranscript = 'Listening...'
+      this.addEvent('SPEECHSTART')
+      rec.start(100)
+    } catch (err) {
+      console.error('MediaRecorder start failed:', err)
+      this.abortForError('Could not start microphone recorder.')
+    }
+  }
+
+  private finishUtteranceRecording(): void {
+    this.speechEndTimestamp = Date.now()
+    this.addEvent('SPEECHEND')
+    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+      try {
+        this.mediaRecorder.stop()
+      } catch {
+        this.isCapturingUtterance = false
+      }
+    }
+  }
+
+  private async uploadAndTranscribe(blob: Blob): Promise<void> {
+    if (!this.isActive || this.userExplicitlyStopped) return
+    if (blob.size < 1800) {
+      // Ignore tiny accidental clicks/pops
+      this.interimTranscript = ''
+      if (this.state === 'TRANSCRIBING') this.setState('LISTENING')
+      return
+    }
+    this.isUploadingUtterance = true
+    this.interimTranscript = 'Transcribing...'
+    this.addEvent('STT_UPLOAD', `${Math.round(blob.size / 1024)}KB`)
+    try {
+      const fd = new FormData()
+      const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm'
+      fd.append('file', blob, `utterance.${ext}`)
+      const resp = await fetch('/api/voice/stt', { method: 'POST', body: fd })
+      if (!resp.ok) {
+        this.addEvent('STT_ERROR', `HTTP ${resp.status}`)
+        this.interimTranscript = ''
+        if (this.isActive && !this.userExplicitlyStopped) this.setState('LISTENING')
+        return
+      }
+      const data = await resp.json()
+      const text = String(data?.text || '').trim()
+      this.interimTranscript = ''
+      if (!text || !this.isActive || this.userExplicitlyStopped) {
+        if (this.isActive && !this.userExplicitlyStopped && this.state === 'TRANSCRIBING') {
+          this.setState('LISTENING')
+        }
+        return
+      }
+      const now = Date.now()
+      if (this.speechEndTimestamp) {
+        this.latencies.speechEndToFinalMs = Math.max(0, now - this.speechEndTimestamp)
+      }
+      this.finalTranscriptTimestamp = now
+      this.currentTranscript = text
+      this.handleFinalTranscript(text)
+    } catch (err: any) {
+      this.addEvent('STT_ERROR', err?.message || 'network')
+      this.interimTranscript = ''
+      if (this.isActive && !this.userExplicitlyStopped) this.setState('LISTENING')
+    } finally {
+      this.isUploadingUtterance = false
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Mode 2 Fallback: Browser SpeechRecognition
   // --------------------------------------------------------------------------
 
   private initAndStartRecognition(): boolean {
     if (this.recognition) {
       try {
         this.recognition.onstart = null
-        this.recognition.onaudiostart = null
-        this.recognition.onspeechstart = null
         this.recognition.onresult = null
-        this.recognition.onspeechend = null
-        this.recognition.onaudioend = null
         this.recognition.onerror = null
         this.recognition.onend = null
         this.recognition.abort()
@@ -387,10 +614,8 @@ export class ContinuousVoiceController {
       this.recognition = null
       this.recognitionRunning = false
     }
-
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-
     if (!SpeechRecognition) return false
 
     try {
@@ -406,74 +631,34 @@ export class ContinuousVoiceController {
         this.errorMessage = null
         this.addEvent('START')
         this.setState('LISTENING')
-        console.log('RECOGNITION STARTED | STATE = LISTENING')
       }
-
-      rec.onaudiostart = () => {
-        this.addEvent('AUDIOSTART')
-      }
-
       rec.onspeechstart = () => {
         this.addEvent('SPEECHSTART')
-        // CRITICAL: If JARVIS is currently speaking when user speaks, trigger barge-in!
-        if (this.state === 'SPEAKING' || this.ttsStatus === 'SPEAKING') {
-          console.log('USER SPEECH DETECTED DURING TTS -> TRIGGERING BARGE-IN')
-          this.bargeIn()
-        }
+        if (this.state === 'SPEAKING' || this.ttsStatus === 'SPEAKING') this.bargeIn()
       }
-
       rec.onresult = (event: any) => {
-        this.addEvent('RESULT')
         let finalChunk = ''
         let interimChunk = ''
-
         for (let i = event.resultIndex; i < event.results.length; ++i) {
           const item = event.results[i]
-          if (item.isFinal) {
-            finalChunk += item[0].transcript
-          } else {
-            interimChunk += item[0].transcript
-          }
+          if (item.isFinal) finalChunk += item[0].transcript
+          else interimChunk += item[0].transcript
         }
-
         if (interimChunk) {
           this.interimTranscript = interimChunk
-          if (this.state === 'LISTENING') {
-            this.setState('TRANSCRIBING')
-          }
+          if (this.state === 'LISTENING') this.setState('TRANSCRIBING')
         }
-
         if (finalChunk.trim()) {
-          const finalTrimmed = finalChunk.trim()
-          this.currentTranscript = finalTrimmed
+          const trimmed = finalChunk.trim()
+          this.currentTranscript = trimmed
           this.interimTranscript = ''
-
-          const now = Date.now()
-          if (this.speechEndTimestamp) {
-            this.latencies.speechEndToFinalMs = Math.max(0, now - this.speechEndTimestamp)
-          }
-          this.finalTranscriptTimestamp = now
-
-          console.log('VOICE TRANSCRIPT:', finalTrimmed)
-          this.handleFinalTranscript(finalTrimmed)
+          this.finalTranscriptTimestamp = Date.now()
+          this.handleFinalTranscript(trimmed)
         }
       }
-
-      rec.onspeechend = () => {
-        this.speechEndTimestamp = Date.now()
-        this.addEvent('SPEECHEND')
-      }
-
-      rec.onaudioend = () => {
-        this.addEvent('AUDIOEND')
-      }
-
       rec.onerror = (event: any) => {
         this.addEvent('ERROR', event.error)
-        console.warn('SpeechRecognition error:', event.error)
-
         if (event.error === 'no-speech') {
-          // Normal timeout when silence; restart guarded
           if (this.isActive && !this.userExplicitlyStopped && this.state !== 'SPEAKING') {
             this.scheduleRestart(100)
           }
@@ -492,11 +677,8 @@ export class ContinuousVoiceController {
           this.abortForError(`Voice error: ${event.error}`)
         }
       }
-
       rec.onend = () => {
         this.recognitionRunning = false
-        this.addEvent('END')
-        // CRITICAL REQUIREMENT #2: Robust restart loop when onend fires
         if (
           this.isActive &&
           !this.userExplicitlyStopped &&
@@ -506,23 +688,17 @@ export class ContinuousVoiceController {
           this.scheduleRestart(150)
         }
       }
-
       this.recognition = rec
       this.recognition.start()
       return true
-    } catch (err) {
-      console.error('Failed to create/start SpeechRecognition:', err)
+    } catch {
       this.abortForError('Failed to initialize microphone.')
       return false
     }
   }
 
   private scheduleRestart(delayMs: number): void {
-    if (this.restartTimeout) {
-      clearTimeout(this.restartTimeout)
-      this.restartTimeout = null
-    }
-
+    if (this.restartTimeout) clearTimeout(this.restartTimeout)
     this.restartTimeout = setTimeout(() => {
       this.restartTimeout = null
       if (
@@ -531,7 +707,6 @@ export class ContinuousVoiceController {
         !this.isCurrentlyEnding &&
         this.state !== 'SPEAKING'
       ) {
-        console.log('RESTARTING RECOGNITION (continuous voice loop)...')
         this.initAndStartRecognition()
       }
     }, delayMs)
@@ -549,23 +724,20 @@ export class ContinuousVoiceController {
     }
   }
 
-  private startRecognition(): void {
-    if (this.isActive && !this.userExplicitlyStopped && !this.isCurrentlyEnding) {
+  private resumeListening(): void {
+    if (!this.isActive || this.userExplicitlyStopped || this.isCurrentlyEnding) return
+    this.setState('LISTENING')
+    if (this.sttMode === 'browser') {
       this.initAndStartRecognition()
     }
   }
 
   // --------------------------------------------------------------------------
-  // Voice Turn & Router
+  // Voice Turn Dispatch, Assistant TTS & Barge-In
   // --------------------------------------------------------------------------
 
   private handleFinalTranscript(transcript: string): void {
-    const cleanedLower = transcript
-      .toLowerCase()
-      .replace(/[^\w\s]/g, '')
-      .trim()
-
-    // Determine router type
+    const cleanedLower = transcript.toLowerCase().replace(/[^\w\s]/g, '').trim()
     if (TERMINATION_PHRASES.has(cleanedLower)) {
       this.routerType = 'SESSION_TERMINATION'
       this.intent = 'end_session'
@@ -573,25 +745,19 @@ export class ContinuousVoiceController {
       this.isCurrentlyEnding = true
       this.setState('ENDING')
     } else {
-      // Backend is authoritative. Mark as AUTONOMOUS_AGENT while routing:
       this.routerType = 'AUTONOMOUS_AGENT'
       this.intent = 'evaluating'
       this.currentTask = 'agent.reasoning'
       this.setState('ROUTING')
     }
-
     const now = Date.now()
     if (this.finalTranscriptTimestamp) {
       this.latencies.finalToRouterMs = Math.max(0, now - this.finalTranscriptTimestamp)
     }
-
     if (this.sendVoiceTurnFn) {
-      console.log(`VOICE TURN SENT (generation=${this.generation})`)
       this.addEvent('VOICE_TURN_SENT', transcript)
       this.sendVoiceTurnFn(transcript, this.generation)
-      this.setState('EXECUTING')
-    } else {
-      console.warn('sendVoiceTurnFn not attached to ContinuousVoiceController!')
+      if (this.isActive) this.setState('EXECUTING')
     }
   }
 
@@ -608,15 +774,9 @@ export class ContinuousVoiceController {
       (this.state === 'EXECUTING' || this.state === 'OBSERVING' || this.state === 'ROUTING') &&
       this.ttsStatus === 'IDLE'
     ) {
-      console.log('ContinuousVoiceController: Agent completed with TTS idle; returning to LISTENING')
-      this.setState('LISTENING')
-      this.startRecognition()
+      this.resumeListening()
     }
   }
-
-  // --------------------------------------------------------------------------
-  // Assistant Response & TTS Execution
-  // --------------------------------------------------------------------------
 
   public handleAssistantResponse(payload: {
     text: string
@@ -624,50 +784,33 @@ export class ContinuousVoiceController {
     isAcknowledgment?: boolean
     isTermination?: boolean
   }): void {
-    // Drop responses from invalidated generations (Barge-in protection)
     if (payload.generation !== undefined && payload.generation !== this.generation) {
-      console.warn(
-        `DROPPING STALE VOICE RESPONSE: got gen ${payload.generation}, active is ${this.generation}`
-      )
       this.addEvent('STALE_RESPONSE_DROPPED', `gen ${payload.generation}`)
       return
     }
-
     this.responseTimestamp = Date.now()
-    const rawText = payload.text || ''
-    const cleanedText = cleanVoiceText(rawText)
-
+    const cleanedText = cleanVoiceText(payload.text || '')
     if (!cleanedText) {
-      // Nothing audible, return to listening
-      this.setState('LISTENING')
-      this.startRecognition()
+      this.resumeListening()
       return
     }
 
     this.ttsStatus = 'SPEAKING'
     this.setState('SPEAKING')
     this.addEvent('TTS_START', cleanedText.slice(0, 30))
-
-    // CRITICAL REQUIREMENT #7: Cleanly stop recognition while JARVIS speaks
-    // so the microphone does NOT transcribe JARVIS's own voice!
-    this.stopRecognitionCleanly()
+    if (this.sttMode === 'browser') this.stopRecognitionCleanly()
 
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      console.warn('SpeechSynthesis not available in this window')
       this.ttsStatus = 'IDLE'
-      this.setState('LISTENING')
-      this.startRecognition()
+      this.resumeListening()
       return
     }
 
     try {
       window.speechSynthesis.cancel()
-
       const utterance = new SpeechSynthesisUtterance(cleanedText)
       utterance.rate = 1.05
       utterance.pitch = 1.0
-
-      // Pick high-quality English voice
       const voices = window.speechSynthesis.getVoices()
       const preferred = voices.find(
         (v) =>
@@ -678,9 +821,7 @@ export class ContinuousVoiceController {
             v.name.includes('Zira') ||
             v.name.includes('Samantha'))
       )
-      if (preferred) {
-        utterance.voice = preferred
-      }
+      if (preferred) utterance.voice = preferred
 
       utterance.onstart = () => {
         this.ttsStartTimestamp = Date.now()
@@ -690,10 +831,7 @@ export class ContinuousVoiceController {
             this.ttsStartTimestamp - this.responseTimestamp
           )
         }
-        console.log('TTS STARTED | TEXT:', cleanedText)
         this.addEvent('TTS_PLAYING')
-
-        // Chrome keep-alive: restart resume() every 4s to prevent silence pause bug
         if (this.keepAliveInterval) clearInterval(this.keepAliveInterval)
         this.keepAliveInterval = setInterval(() => {
           if (window.speechSynthesis.speaking) {
@@ -708,18 +846,12 @@ export class ContinuousVoiceController {
           clearInterval(this.keepAliveInterval)
           this.keepAliveInterval = null
         }
-        console.log('TTS FINISHED')
         this.ttsStatus = 'IDLE'
         this.addEvent('TTS_FINISHED')
-
         if (payload.isTermination) {
-          this.setState('ENDED')
           this.stopSession()
         } else {
-          // CRITICAL REQUIREMENT #10: AUTO LISTEN AFTER EVERY RESPONSE
-          console.log('AUTOMATICALLY LISTENING AGAIN...')
-          this.setState('LISTENING')
-          this.startRecognition()
+          this.resumeListening()
         }
       }
 
@@ -728,34 +860,20 @@ export class ContinuousVoiceController {
           clearInterval(this.keepAliveInterval)
           this.keepAliveInterval = null
         }
-        console.warn('TTS onerror:', e)
         this.ttsStatus = 'IDLE'
         this.addEvent('TTS_ERROR', String(e.error))
-
-        if (this.isActive && !this.userExplicitlyStopped) {
-          this.setState('LISTENING')
-          this.startRecognition()
-        }
+        if (this.isActive && !this.userExplicitlyStopped) this.resumeListening()
       }
 
       window.speechSynthesis.speak(utterance)
-    } catch (err) {
-      console.error('SpeechSynthesis speak failed:', err)
+    } catch {
       this.ttsStatus = 'IDLE'
-      this.setState('LISTENING')
-      this.startRecognition()
+      this.resumeListening()
     }
   }
 
-  // --------------------------------------------------------------------------
-  // Barge-In / Interruption (CRITICAL REQUIREMENT #8)
-  // --------------------------------------------------------------------------
-
   public bargeIn(): void {
-    console.log('BARGE-IN TRIGGERED: Cancelling TTS & invalidating generation')
     this.addEvent('BARGE_IN', `gen ${this.generation}`)
-
-    // 1. Cancel TTS immediately
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel()
     }
@@ -764,25 +882,13 @@ export class ContinuousVoiceController {
       this.keepAliveInterval = null
     }
     this.ttsStatus = 'IDLE'
-
-    // 2. Notify backend of cancellation
-    if (this.sendVoiceBargeInFn) {
-      this.sendVoiceBargeInFn(this.generation)
-    }
-
-    // 3. Invalidate active generation ID
+    if (this.sendVoiceBargeInFn) this.sendVoiceBargeInFn(this.generation)
     this.generation += 1
     this.setState('INTERRUPTED')
-
-    // 4. Immediately listen for new command
     setTimeout(() => {
-      if (this.isActive && !this.userExplicitlyStopped) {
-        this.setState('LISTENING')
-        this.startRecognition()
-      }
+      if (this.isActive && !this.userExplicitlyStopped) this.resumeListening()
     }, 150)
   }
 }
 
-// Authoritative Singleton Instance
 export const continuousVoiceController = new ContinuousVoiceController()

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { continuousVoiceController } from '../utils/ContinuousVoiceController'
 
 export type OrbMode =
   | 'idle'
@@ -117,42 +118,6 @@ export function NeuralOrb({
     let smoothEnergy = 0
     let lastTime = performance.now()
 
-    // Optional live microphone analyser when listening.
-    let audioCtx: AudioContext | null = null
-    let analyser: AnalyserNode | null = null
-    let freqData: Uint8Array<ArrayBuffer> | null = null
-    let micStream: MediaStream | null = null
-
-    const stopMic = () => {
-      if (micStream) {
-        micStream.getTracks().forEach((tr) => tr.stop())
-        micStream = null
-      }
-      if (audioCtx) {
-        audioCtx.close().catch(() => {})
-        audioCtx = null
-      }
-      analyser = null
-      freqData = null
-    }
-
-    const startMic = async () => {
-      if (modeRef.current !== 'listening' || analyser || prefersReduced) return
-      try {
-        if (!navigator.mediaDevices?.getUserMedia) return
-        micStream = await navigator.mediaDevices.getUserMedia({ audio: true })
-        audioCtx = new AudioContext()
-        const src = audioCtx.createMediaStreamSource(micStream)
-        analyser = audioCtx.createAnalyser()
-        analyser.fftSize = 64
-        src.connect(analyser)
-        freqData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount))
-      } catch {
-        // Permission denied or no mic — graceful synthetic pulse continues.
-        stopMic()
-      }
-    }
-
     const drawBlob = (
       cx: number,
       cy: number,
@@ -184,19 +149,12 @@ export function NeuralOrb({
       const curMode = modeRef.current
       const pal = PALETTES[curMode]
 
-      if (curMode === 'listening' && !analyser) {
-        startMic()
-      } else if (curMode !== 'listening' && analyser) {
-        stopMic()
-      }
-
-      // Compute target energy (real mic RMS if active, else smooth harmonic).
+      // Share the single mic stream owned by ContinuousVoiceController — never
+      // open a second competing getUserMedia handle (causes silent SpeechRecognition stalls!).
+      const sharedMicLevel = continuousVoiceController.getAudioLevel()
       let targetEnergy = 0
-      if (analyser && freqData) {
-        analyser.getByteFrequencyData(freqData)
-        let sum = 0
-        for (let i = 0; i < freqData.length; i++) sum += freqData[i]
-        targetEnergy = Math.min(1, (sum / freqData.length) / 96)
+      if (curMode === 'listening' && sharedMicLevel > 0.005) {
+        targetEnergy = Math.min(1, sharedMicLevel)
       } else if (curMode === 'listening' || curMode === 'speaking') {
         targetEnergy = 0.45 + 0.35 * Math.sin(t * 2.8) + 0.2 * Math.sin(t * 5.3)
       } else if (curMode === 'thinking' || curMode === 'executing') {
@@ -340,7 +298,6 @@ export function NeuralOrb({
 
     return () => {
       cancelAnimationFrame(rafId)
-      stopMic()
     }
   }, [size])
 
