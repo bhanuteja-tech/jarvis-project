@@ -852,6 +852,12 @@ class LLMComputerAgent:
                             "vscode_not_found",
                             "whatsapp_window_missing",
                             "whatsapp_not_opened",
+                            "contact_not_found",
+                            "recipient_mismatch",
+                            "missing_recipient",
+                            "no_pending_message",
+                            "type_failed",
+                            "send_key_failed",
                         }
                         or any(
                             phrase in err_msg_lower

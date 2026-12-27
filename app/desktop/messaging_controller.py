@@ -130,28 +130,38 @@ class MessagingController:
         return root_rect, _find_doc(root)
 
     def _uia_locate_search_box(self, doc: Any, doc_rect: Any) -> Any | None:
-        """Locate the sidebar ``Search or start a new chat`` ``EditControl``."""
-        sidebar_cutoff = doc_rect.left + max(320, int(doc_rect.width() * 0.40))
+        """Locate the sidebar ``Search or start a new chat`` ``EditControl``.
 
-        def _walk(ctrl: Any, depth: int = 0) -> Any | None:
-            if depth > 12:
-                return None
+        Note: In WhatsApp Desktop WebView2 builds, the placeholder ``Name``
+        becomes empty (``""``) once text is typed into the search bar, so we
+        accept the top-left sidebar ``EditControl`` as a fallback when no named
+        search box is present.
+        """
+        sidebar_cutoff = doc_rect.left + max(320, int(doc_rect.width() * 0.40))
+        named_hit: Any | None = None
+        fallback_hit: Any | None = None
+
+        def _walk(ctrl: Any, depth: int = 0) -> None:
+            nonlocal named_hit, fallback_hit
+            if depth > 14 or named_hit is not None:
+                return
             try:
                 if ctrl.ControlTypeName == "EditControl":
                     name = (ctrl.Name or "").lower()
                     r = ctrl.BoundingRectangle
                     if r.width() > 40 and r.left < sidebar_cutoff and r.top < doc_rect.top + 240:
                         if "search" in name or "chat" in name or "new" in name:
-                            return ctrl
+                            named_hit = ctrl
+                            return
+                        if fallback_hit is None:
+                            fallback_hit = ctrl
                 for child in ctrl.GetChildren():
-                    hit = _walk(child, depth + 1)
-                    if hit is not None:
-                        return hit
+                    _walk(child, depth + 1)
             except Exception:  # noqa: BLE001
-                return None
-            return None
+                return
 
-        return _walk(doc)
+        _walk(doc)
+        return named_hit if named_hit is not None else fallback_hit
 
     def _uia_find_chat_row(
         self,

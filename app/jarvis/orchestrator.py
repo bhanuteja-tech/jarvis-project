@@ -953,7 +953,7 @@ class JarvisOrchestrator:
                 "tool": pending.get("tool", ""),
                 "arguments": pending.get("arguments") or {},
             }
-            prompt_text = pending.get("prompt") or f"Execute confirmed {confirmed_payload['tool']}"
+            prompt_text = f"Execute confirmed {confirmed_payload['tool']}"
             await emitter.emit(
                 ev.EventType.AGENT_STARTED,
                 run_id=run_id,
@@ -1122,10 +1122,7 @@ class JarvisOrchestrator:
                         "tool": _pending_copy.get("tool", ""),
                         "arguments": _pending_copy.get("arguments") or {},
                     }
-                    prompt_text = (
-                        _pending_copy.get("prompt")
-                        or f"Execute confirmed {confirmed_payload['tool']}"
-                    )
+                    prompt_text = f"Execute confirmed {confirmed_payload['tool']}"
                     await emitter.emit(
                         ev.EventType.AGENT_STARTED,
                         run_id=run_id,
