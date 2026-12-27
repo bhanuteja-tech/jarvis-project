@@ -1,18 +1,20 @@
-"""Skydive-style always-on-top floating mini orb HUD for JARVIS.
+"""Skydive-style transparent always-on-top Floating Orb HUD for JARVIS.
 
-Lightweight native desktop widget (``tkinter`` + ``websockets`` — zero extra
-dependencies) that floats at the top of the screen above ALL windows until
-the user explicitly exits it:
+Design inspired by open-source desktop AI orbs (`amunozdev/voiceorbs`,
+`Jazzik/AIOrb`, `open-skydive`, `dheerajbatra/Orb`):
 
-- Draggable glowing mini orb showing live Jarvis state:
-  - Cyan:    Ready
-  - Indigo:  Working / Executing
-  - Amber:   Awaiting Approval (auto-expands inline Authorize / Decline buttons!)
-  - Emerald: Done / Verified
-  - Rose:    Error / Safety Stop
-- Click the orb to expand/collapse a sleek compact command pill (Enter sends
-  immediately to the live ``ws://127.0.0.1:8000/ws/computer`` backend).
-- Includes one-click ``Open UI``, ``Stop``, and ``Exit``.
+- **True transparent floating glass orb** on Windows (`-transparentcolor` +
+  `overrideredirect` + `-topmost`) — ZERO rectangular box behind the orb!
+- **2× supersampled Pillow rendering** (fluid breathing aurora membranes,
+  luminous inner caustic glow, glossy glass specular highlight, rotating 3D
+  orbital particle shell, expanding pulse ring during Working / Approval).
+- **Dynamic Island–style expandable pill**: click the orb (or press global
+  hotkey **`Alt+Space`** from ANY app!) to reveal a sleek rounded command bar
+  connected live to `ws://127.0.0.1:8000/ws/computer`.
+- **Inline human-in-the-loop approvals**: auto-expands with **Authorize /
+  Decline** buttons right under the orb whenever Jarvis asks permission.
+- **Draggable** anywhere on screen; stays pinned on top until you click **Exit**
+  or type `exit`.
 
 Run standalone:
     python -m app.desktop.floating_orb
@@ -23,9 +25,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import queue
 import sys
 import threading
+import time
 import webbrowser
 from typing import Any
 
@@ -34,25 +38,133 @@ logger = logging.getLogger(__name__)
 DEFAULT_WS_URL = "ws://127.0.0.1:8000/ws/computer"
 DEFAULT_UI_URL = "http://127.0.0.1:8000/app/computer"
 
-_STATE_COLORS: dict[str, tuple[str, str, str]] = {
-    # state -> (outer_ring, inner_core, label)
-    "connecting": ("#334155", "#64748b", "Connecting..."),
-    "ready": ("#0891b2", "#22d3ee", "Ready"),
-    "working": ("#4f46e5", "#818cf8", "Working..."),
-    "approval": ("#b45309", "#fbbf24", "Approval needed"),
-    "verified": ("#059669", "#34d399", "Done"),
-    "error": ("#be123c", "#fb7185", "Stopped"),
+# Sentinel chroma-key color made 100% transparent on Windows (never used in UI).
+_CHROMA_KEY = "#010203"
+
+# state -> (c1_rgb, c2_rgb, c3_rgb, hex_accent, label, speed, amp)
+_STATE_STYLES: dict[
+    str,
+    tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int], str, str, float, float],
+] = {
+    "connecting": ((71, 85, 105), (51, 65, 85), (100, 116, 139), "#94a3b8", "Connecting...", 1.1, 0.04),
+    "ready": ((56, 189, 248), (37, 99, 235), (79, 70, 229), "#38bdf8", "Ready", 1.25, 0.055),
+    "listening": ((34, 211, 238), (6, 182, 212), (59, 130, 246), "#22d3ee", "Listening", 2.4, 0.12),
+    "working": ((167, 139, 250), (99, 102, 241), (56, 189, 248), "#a78bfa", "Working...", 2.8, 0.10),
+    "approval": ((251, 191, 36), (245, 158, 11), (217, 119, 6), "#fbbf24", "Approval needed", 2.3, 0.09),
+    "verified": ((52, 211, 153), (16, 185, 129), (34, 211, 238), "#34d399", "Done", 1.6, 0.08),
+    "error": ((251, 113, 133), (239, 68, 68), (185, 28, 28), "#fb7185", "Stopped", 1.5, 0.07),
 }
+
+# Backwards-compatible alias map for tests
+_STATE_COLORS: dict[str, tuple[str, str, str]] = {
+    k: (v[3], v[3], v[4]) for k, v in _STATE_STYLES.items()
+}
+
+
+def _render_orb_frame(
+    *,
+    size: int,
+    state: str,
+    phase: float,
+    hovered: bool = False,
+) -> Any:
+    """Render one crisp 2× supersampled luminous glass orb image via Pillow."""
+    from PIL import Image, ImageDraw
+
+    c1, c2, c3, _hex, _lbl, _spd, amp = _STATE_STYLES.get(state, _STATE_STYLES["ready"])
+    scale = 2
+    s = size * scale
+    cx = s / 2.0
+    cy = s / 2.0
+    base_r = s * (0.315 if hovered else 0.295) * (1.0 + 0.045 * math.sin(phase * 1.4))
+
+    # Composite onto dark chroma key background so transparent edges stay clean.
+    bg = Image.new("RGBA", (s, s), (1, 2, 3, 255))
+    overlay = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    # 1. Soft stepped halo glow (fast, crisp, no hard cutoff ring)
+    for i in range(6, 0, -1):
+        frac = i / 6.0
+        rr = base_r * (1.08 + frac * 0.44)
+        alpha = int((1.0 - frac * 0.82) * (62 if hovered else 46))
+        draw.ellipse(
+            [cx - rr, cy - rr, cx + rr, cy + rr],
+            fill=(c1[0], c1[1], c1[2], alpha),
+        )
+
+    # 2. Acoustic pulse ripple for active states
+    if state in ("listening", "working", "approval"):
+        prog = (phase * 0.35) % 1.0
+        rr = base_r * (1.05 + prog * 0.56)
+        alpha = int((1.0 - prog) * 165)
+        draw.ellipse(
+            [cx - rr, cy - rr, cx + rr, cy + rr],
+            outline=(c1[0], c1[1], c1[2], alpha),
+            width=max(2, scale),
+        )
+
+    # 3. Harmonic organic membrane polygons (back + front layers)
+    def _blob_points(radius: float, ph: float, local_amp: float, n: int = 56) -> list[tuple[float, float]]:
+        pts: list[tuple[float, float]] = []
+        for idx in range(n):
+            ang = (idx / n) * math.tau
+            wave = (
+                math.sin(ang * 3.0 + ph) * 0.55
+                + math.cos(ang * 5.0 - ph * 1.35) * 0.3
+                + math.sin(ang * 2.0 + ph * 0.7) * 0.15
+            )
+            r = radius * (1.0 + wave * local_amp)
+            pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+        return pts
+
+    draw.polygon(_blob_points(base_r * 1.08, -phase * 1.05 + 1.1, amp * 1.1), fill=(*c3, 125))
+    draw.polygon(_blob_points(base_r * 1.00, phase * 1.25, amp * 0.92), fill=(*c2, 235))
+
+    # 4. Swirling internal aurora caustic lobe
+    lx = cx + math.cos(phase * 0.9) * base_r * 0.24
+    ly = cy + math.sin(phase * 1.1) * base_r * 0.20
+    lr = base_r * 0.62
+    draw.ellipse([lx - lr, ly - lr, lx + lr, ly + lr], fill=(*c1, 165))
+
+    # 5. Glossy specular glass core highlight (Apple Intelligence / voiceorbs feel)
+    for k in range(3):
+        frac = (3 - k) / 3.0
+        hr = base_r * (0.28 + frac * 0.26)
+        hx = cx - base_r * 0.26
+        hy = cy - base_r * 0.26
+        draw.ellipse(
+            [hx - hr, hy - hr, hx + hr, hy + hr],
+            fill=(240, 249, 255, int((1.0 - frac * 0.55) * 120)),
+        )
+
+    # 6. Delicate orbiting 3D particle nodes (back -> front depth sizing)
+    node_count = 7 if state in ("working", "approval") else 4
+    tilt = 0.36
+    rot = phase * (0.42 if state in ("working", "approval") else 0.18)
+    for i in range(node_count):
+        theta = phase * (0.9 + (i % 3) * 0.16) + (i * math.tau) / node_count
+        rx = base_r * 1.38
+        ry = rx * tilt
+        px0 = math.cos(theta) * rx
+        py0 = math.sin(theta) * ry
+        px = cx + px0 * math.cos(rot) - py0 * math.sin(rot)
+        py = cy + px0 * math.sin(rot) + py0 * math.cos(rot)
+        depth = (math.sin(theta) + 1.0) / 2.0
+        pr = (2.1 + depth * 2.1) * scale
+        draw.ellipse(
+            [px - pr, py - pr, px + pr, py + pr],
+            fill=(224, 242, 254, int(110 + depth * 145)),
+        )
+
+    comp = Image.alpha_composite(bg, overlay).resize((size, size), Image.Resampling.LANCZOS)
+    return comp
 
 
 class _WsBridge:
     """Background thread owning the async WebSocket loop to the Jarvis server."""
 
-    def __init__(
-        self,
-        ws_url: str,
-        incoming: queue.Queue[dict[str, Any]],
-    ) -> None:
+    def __init__(self, ws_url: str, incoming: queue.Queue[dict[str, Any]]) -> None:
         self.ws_url = ws_url
         self.incoming = incoming
         self.outgoing: queue.Queue[dict[str, Any]] = queue.Queue()
@@ -78,14 +190,14 @@ class _WsBridge:
             try:
                 self.incoming.put({"_hud": "state", "state": "connecting", "text": "Connecting..."})
                 async with websockets.connect(self.ws_url, open_timeout=5, ping_timeout=20) as ws:
-                    self.incoming.put({"_hud": "state", "state": "ready", "text": "Jarvis ready"})
+                    self.incoming.put({"_hud": "state", "state": "ready", "text": "Ready · Alt+Space"})
 
                     async def _sender() -> None:
                         while not self._stop.is_set():
                             try:
                                 msg = self.outgoing.get_nowait()
                             except queue.Empty:
-                                await asyncio.sleep(0.05)
+                                await asyncio.sleep(0.04)
                                 continue
                             await ws.send(json.dumps(msg))
 
@@ -117,79 +229,98 @@ class _WsBridge:
 
 
 class FloatingOrbHUD:
-    """Always-on-top compact glowing orb + expandable command/approval pill."""
+    """Transparent always-on-top luminous glass orb + Dynamic Island command pill."""
 
     def __init__(
         self,
         *,
         ws_url: str = DEFAULT_WS_URL,
         ui_url: str = DEFAULT_UI_URL,
+        enable_hotkey: bool = True,
     ) -> None:
         import tkinter as tk
 
+        from PIL import ImageTk
+
         self.tk = tk
+        self._ImageTk = ImageTk
         self.ws_url = ws_url
         self.ui_url = ui_url
         self.incoming: queue.Queue[dict[str, Any]] = queue.Queue()
         self.bridge = _WsBridge(ws_url, self.incoming)
 
         self.root = tk.Tk()
-        self.root.title("JARVIS Orb")
+        self.root.title("JARVIS Floating Orb")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
-        self.root.attributes("-alpha", 0.94)
-        self.root.configure(bg="#090d16")
+        self.root.configure(bg=_CHROMA_KEY)
+        if sys.platform == "win32":
+            try:
+                self.root.wm_attributes("-transparentcolor", _CHROMA_KEY)
+            except Exception:  # noqa: BLE001
+                self.root.attributes("-alpha", 0.94)
 
+        self._orb_size = 76
         self._orb_state = "connecting"
-        self._pulse_phase = 0
+        self._phase = 0.0
+        self._last_frame_t = time.monotonic()
+        self._hovered = False
         self._expanded = False
         self._pending_action_id: str | None = None
         self._drag_origin: tuple[int, int] | None = None
         self._drag_moved = False
+        self._photo_ref: Any = None
+        self._hotkey_listener: Any = None
 
-        # Position cleanly at top-center of primary screen
+        # Anchor cleanly at top-center of primary display
         sw = self.root.winfo_screenwidth()
-        self._orb_size = 58
-        self._x = max(12, (sw - self._orb_size) // 2)
-        self._y = 14
+        self._x = max(16, (sw - self._orb_size) // 2)
+        self._y = 10
         self.root.geometry(f"+{self._x}+{self._y}")
 
-        # Container frame
-        self.container = tk.Frame(self.root, bg="#090d16", highlightthickness=1, highlightbackground="#1e293b")
-        self.container.pack(fill="both", expand=True)
+        # Transparent wrapper holding ONLY the circular orb + optional pill below it
+        self.shell = tk.Frame(self.root, bg=_CHROMA_KEY)
+        self.shell.pack()
 
-        # Top row: Mini glowing orb canvas + compact status + quick close
-        self.top_row = tk.Frame(self.container, bg="#090d16")
-        self.top_row.pack(fill="x", padx=4, pady=4)
-
-        self.canvas = tk.Canvas(
-            self.top_row,
-            width=48,
-            height=48,
-            bg="#090d16",
+        self.orb_label = tk.Label(
+            self.shell,
+            bg=_CHROMA_KEY,
+            borderwidth=0,
             highlightthickness=0,
             cursor="hand2",
         )
-        self.canvas.pack(side="left")
-        self._ring_id = self.canvas.create_oval(3, 3, 45, 45, fill="#0891b2", outline="#22d3ee", width=2)
-        self._core_id = self.canvas.create_oval(12, 12, 36, 36, fill="#22d3ee", outline="")
-        self._shine_id = self.canvas.create_oval(16, 15, 25, 23, fill="#e0f2fe", outline="")
+        self.orb_label.pack(side="top")
+        self.orb_label.bind("<ButtonPress-1>", self._on_drag_start)
+        self.orb_label.bind("<B1-Motion>", self._on_drag_move)
+        self.orb_label.bind("<ButtonRelease-1>", self._on_orb_release)
+        self.orb_label.bind("<Enter>", lambda _e: setattr(self, "_hovered", True))
+        self.orb_label.bind("<Leave>", lambda _e: setattr(self, "_hovered", False))
+        # Right-click menu fallback (always easy to Exit or Open UI)
+        self.menu = tk.Menu(self.root, tearoff=0, bg="#0f172a", fg="#e2e8f0")
+        self.menu.add_command(label="Toggle command bar (Alt+Space)", command=lambda: self._set_expanded(not self._expanded))
+        self.menu.add_command(label="Open Jarvis UI (Voice + Full View)", command=lambda: webbrowser.open(self.ui_url))
+        self.menu.add_separator()
+        self.menu.add_command(label="Exit Floating Orb", command=self.close)
+        self.orb_label.bind("<Button-3>", self._show_context_menu)
 
-        self.canvas.bind("<ButtonPress-1>", self._on_drag_start)
-        self.canvas.bind("<B1-Motion>", self._on_drag_move)
-        self.canvas.bind("<ButtonRelease-1>", self._on_orb_release)
+        # Sleek Dynamic Island–style pill (hidden while collapsed!)
+        self.panel = tk.Frame(
+            self.shell,
+            bg="#0b1120",
+            highlightthickness=1,
+            highlightbackground="#1e3a5f",
+            padx=12,
+            pady=9,
+        )
 
-        # Expandable panel (hidden until clicked or approval needed)
-        self.panel = tk.Frame(self.container, bg="#0f172a", padx=10, pady=8)
-
-        self.header_row = tk.Frame(self.panel, bg="#0f172a")
+        self.header_row = tk.Frame(self.panel, bg="#0b1120")
         self.header_row.pack(fill="x")
 
         self.status_lbl = tk.Label(
             self.header_row,
             text="JARVIS · Ready",
-            fg="#22d3ee",
-            bg="#0f172a",
+            fg="#38bdf8",
+            bg="#0b1120",
             font=("Segoe UI", 9, "bold"),
         )
         self.status_lbl.pack(side="left")
@@ -199,12 +330,12 @@ class FloatingOrbHUD:
             text="Exit",
             command=self.close,
             bg="#1e293b",
-            fg="#f87171",
+            fg="#fb7185",
             activebackground="#334155",
-            activeforeground="#fca5a5",
+            activeforeground="#fecdd3",
             relief="flat",
             font=("Segoe UI", 8),
-            padx=6,
+            padx=7,
             pady=1,
             cursor="hand2",
         )
@@ -212,7 +343,7 @@ class FloatingOrbHUD:
 
         btn_ui = tk.Button(
             self.header_row,
-            text="Open UI",
+            text="Full UI",
             command=lambda: webbrowser.open(self.ui_url),
             bg="#1e293b",
             fg="#cbd5e1",
@@ -220,7 +351,7 @@ class FloatingOrbHUD:
             activeforeground="#f8fafc",
             relief="flat",
             font=("Segoe UI", 8),
-            padx=6,
+            padx=7,
             pady=1,
             cursor="hand2",
         )
@@ -228,18 +359,18 @@ class FloatingOrbHUD:
 
         self.msg_lbl = tk.Label(
             self.panel,
-            text="Type an instruction and press Enter.",
+            text="Press Alt+Space anytime from any app. Type a task & hit Enter.",
             fg="#e2e8f0",
-            bg="#0f172a",
+            bg="#0b1120",
             font=("Segoe UI", 9),
-            wraplength=320,
+            wraplength=330,
             justify="left",
             anchor="w",
         )
         self.msg_lbl.pack(fill="x", pady=(6, 6))
 
-        # Inline approval buttons (shown ONLY when action awaits confirmation)
-        self.confirm_row = tk.Frame(self.panel, bg="#0f172a")
+        # Inline approval buttons (shown ONLY when confirmation is needed)
+        self.confirm_row = tk.Frame(self.panel, bg="#0b1120")
         self.btn_approve = tk.Button(
             self.confirm_row,
             text="Authorize",
@@ -249,7 +380,7 @@ class FloatingOrbHUD:
             activebackground="#f59e0b",
             relief="flat",
             font=("Segoe UI", 9, "bold"),
-            padx=12,
+            padx=14,
             pady=3,
             cursor="hand2",
         )
@@ -263,25 +394,25 @@ class FloatingOrbHUD:
             activebackground="#475569",
             relief="flat",
             font=("Segoe UI", 9),
-            padx=12,
+            padx=14,
             pady=3,
             cursor="hand2",
         )
         self.btn_decline.pack(side="left")
 
         # Input row
-        self.input_row = tk.Frame(self.panel, bg="#0f172a")
-        self.input_row.pack(fill="x", pady=(4, 0))
+        self.input_row = tk.Frame(self.panel, bg="#0b1120")
+        self.input_row.pack(fill="x", pady=(3, 0))
         self.entry = tk.Entry(
             self.input_row,
-            bg="#1e293b",
+            bg="#172033",
             fg="#f8fafc",
-            insertbackground="#22d3ee",
+            insertbackground="#38bdf8",
             relief="flat",
             font=("Segoe UI", 9),
-            width=34,
+            width=36,
         )
-        self.entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 6))
+        self.entry.pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 6))
         self.entry.bind("<Return>", self._on_submit)
         self.entry.bind("<Escape>", lambda _e: self._set_expanded(False))
 
@@ -289,20 +420,42 @@ class FloatingOrbHUD:
             self.input_row,
             text="Run",
             command=self._on_submit,
-            bg="#0891b2",
+            bg="#0284c7",
             fg="#ffffff",
-            activebackground="#06b6d4",
+            activebackground="#0ea5e9",
             relief="flat",
             font=("Segoe UI", 9, "bold"),
-            padx=10,
-            pady=2,
+            padx=12,
+            pady=3,
             cursor="hand2",
         )
         btn_send.pack(side="right")
 
         self._set_orb_state("connecting", "Connecting to Jarvis...")
         self.bridge.start()
+        if enable_hotkey:
+            self._start_global_hotkey()
         self._tick()
+
+    def _start_global_hotkey(self) -> None:
+        """Bind Alt+Space globally so the orb pops open from ANY app."""
+        try:
+            from pynput import keyboard
+
+            def _toggle() -> None:
+                self.incoming.put({"_hud": "toggle_expand"})
+
+            self._hotkey_listener = keyboard.GlobalHotKeys({"<alt>+<space>": _toggle})
+            self._hotkey_listener.daemon = True
+            self._hotkey_listener.start()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Global hotkey unavailable: %s", exc)
+
+    def _show_context_menu(self, event: Any) -> None:
+        try:
+            self.menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.menu.grab_release()
 
     def _on_drag_start(self, event: Any) -> None:
         self._drag_origin = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
@@ -323,26 +476,39 @@ class FloatingOrbHUD:
         self._drag_origin = None
 
     def _set_expanded(self, expanded: bool) -> None:
+        if self._expanded == expanded:
+            if expanded:
+                self.entry.focus_force()
+            return
         self._expanded = expanded
+        cx = self.root.winfo_x() + self.root.winfo_width() // 2
+        y = self.root.winfo_y()
         if expanded:
-            self.panel.pack(side="left", fill="both", expand=True)
-            self.root.after(40, lambda: self.entry.focus_set())
+            self.panel.pack(side="top", pady=(2, 0))
+            self.root.update_idletasks()
+            new_w = self.root.winfo_reqwidth()
+            sw = self.root.winfo_screenwidth()
+            nx = max(8, min(sw - new_w - 8, cx - new_w // 2))
+            self.root.geometry(f"+{nx}+{y}")
+            self.root.after(40, lambda: self.entry.focus_force())
         else:
             self.panel.pack_forget()
-        self.root.update_idletasks()
+            self.root.update_idletasks()
+            nx = max(8, cx - self._orb_size // 2)
+            self.root.geometry(f"+{nx}+{y}")
 
     def _set_orb_state(self, state: str, text: str | None = None) -> None:
-        self._orb_state = state if state in _STATE_COLORS else "ready"
-        outer, inner, label = _STATE_COLORS[self._orb_state]
-        self.canvas.itemconfig(self._ring_id, fill="#0f172a", outline=outer)
-        self.canvas.itemconfig(self._core_id, fill=inner)
-        self.status_lbl.config(text=f"JARVIS · {label}", fg=inner)
+        self._orb_state = state if state in _STATE_STYLES else "ready"
+        style = _STATE_STYLES[self._orb_state]
+        accent = style[3]
+        label = style[4]
+        self.status_lbl.config(text=f"JARVIS · {label}", fg=accent)
+        self.panel.config(highlightbackground=accent if state == "approval" else "#1e3a5f")
         if text is not None:
             self.msg_lbl.config(text=text[:240])
         if self._orb_state == "approval":
             self.confirm_row.pack(fill="x", pady=(0, 6), before=self.input_row)
-            if not self._expanded:
-                self._set_expanded(True)
+            self._set_expanded(True)
         else:
             self.confirm_row.pack_forget()
 
@@ -365,7 +531,11 @@ class FloatingOrbHUD:
 
     def _handle_event(self, ev: dict[str, Any]) -> None:
         if "_hud" in ev:
-            self._set_orb_state(str(ev.get("state") or "ready"), str(ev.get("text") or ""))
+            kind = ev.get("_hud")
+            if kind == "toggle_expand":
+                self._set_expanded(not self._expanded)
+            else:
+                self._set_orb_state(str(ev.get("state") or "ready"), str(ev.get("text") or ""))
             return
         etype = ev.get("type")
         data = ev.get("data") or {}
@@ -385,7 +555,7 @@ class FloatingOrbHUD:
             verified = data.get("verified")
             self._set_orb_state("verified" if verified is not False else "error")
             if verified is not False:
-                self.root.after(2500, lambda: self._reset_ready_if_idle())
+                self.root.after(2800, self._reset_ready_if_idle)
         elif etype == "task_failed":
             self._set_orb_state("error", str(data.get("reason") or "Task failed."))
         elif etype == "task_cancelled":
@@ -403,14 +573,29 @@ class FloatingOrbHUD:
                 break
             self._handle_event(ev)
 
-        # Keep topmost gently + subtle alive pulse
-        self._pulse_phase = (self._pulse_phase + 1) % 24
-        pad = 2 if self._orb_state in {"working", "approval"} and self._pulse_phase < 12 else 0
-        self.canvas.coords(self._ring_id, 3 + pad, 3 + pad, 45 - pad, 45 - pad)
-        self.root.after(120, self._tick)
+        now = time.monotonic()
+        dt = min(0.08, now - self._last_frame_t)
+        self._last_frame_t = now
+        speed = _STATE_STYLES[self._orb_state][5]
+        self._phase += dt * speed
+
+        frame = _render_orb_frame(
+            size=self._orb_size,
+            state=self._orb_state,
+            phase=self._phase,
+            hovered=self._hovered,
+        )
+        self._photo_ref = self._ImageTk.PhotoImage(frame)
+        self.orb_label.configure(image=self._photo_ref)
+        self.root.after(36, self._tick)  # ~28 fps silky smooth, low CPU
 
     def close(self) -> None:
         self.bridge.stop()
+        if self._hotkey_listener is not None:
+            try:
+                self._hotkey_listener.stop()
+            except Exception:  # noqa: BLE001
+                pass
         self.root.destroy()
 
     def run(self) -> None:
@@ -418,7 +603,7 @@ class FloatingOrbHUD:
 
 
 def launch_floating_orb(*, ws_url: str = DEFAULT_WS_URL, ui_url: str = DEFAULT_UI_URL) -> int:
-    """Launch the always-on-top mini orb HUD. Returns 0 cleanly on exit."""
+    """Launch the transparent always-on-top orb HUD. Returns 0 cleanly on exit."""
     try:
         hud = FloatingOrbHUD(ws_url=ws_url, ui_url=ui_url)
         hud.run()

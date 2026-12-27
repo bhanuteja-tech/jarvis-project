@@ -244,50 +244,43 @@ export function NeuralOrb({
         ctx.globalAlpha = 1
       }
 
-      // 3. Delicate tilted orbital ring + drifting nodes
-      ctx.save()
-      ctx.translate(cx, cy)
-      ctx.rotate(t * (curMode === 'thinking' || curMode === 'executing' ? 0.55 : 0.14))
-      ctx.scale(1, 0.36)
-      ctx.strokeStyle = pal.ring
-      ctx.globalAlpha = hoveredRef.current ? 0.65 : 0.38
-      ctx.lineWidth = 1.15
-      ctx.beginPath()
-      ctx.arc(0, 0, baseR * 1.42, 0, Math.PI * 2)
-      ctx.stroke()
-      ctx.restore()
-
-      // Orbiting particles
-      const nodeCount = curMode === 'thinking' || curMode === 'executing' ? 6 : 3
-      for (let i = 0; i < nodeCount; i++) {
-        const theta = t * (0.7 + i * 0.12) + (i * Math.PI * 2) / nodeCount
-        const rx = baseR * 1.42
-        const ry = rx * 0.36
-        const rot = t * (curMode === 'thinking' || curMode === 'executing' ? 0.55 : 0.14)
-        const lx = Math.cos(theta) * rx
-        const ly = Math.sin(theta) * ry
-        const px = cx + lx * Math.cos(rot) - ly * Math.sin(rot)
-        const py = cy + lx * Math.sin(rot) + ly * Math.cos(rot)
-        const pr = 1.8 + Math.sin(theta) * 0.9
+      // 3. Rotating 3D Fibonacci particle shell (voiceorbs / AIOrb inspired)
+      const shellCount = curMode === 'thinking' || curMode === 'executing' ? 42 : 28
+      const goldenAngle = Math.PI * (3 - Math.sqrt(5))
+      const spinY = t * (curMode === 'thinking' || curMode === 'executing' ? 0.65 : 0.24)
+      const tiltX = 0.42
+      const shellR = baseR * (1.28 + smoothEnergy * 0.14)
+      for (let i = 0; i < shellCount; i++) {
+        const y0 = 1 - (i / (shellCount - 1)) * 2
+        const rSlice = Math.sqrt(Math.max(0, 1 - y0 * y0))
+        const theta = goldenAngle * i + spinY
+        const x0 = Math.cos(theta) * rSlice
+        const z0 = Math.sin(theta) * rSlice
+        const y1 = y0 * Math.cos(tiltX) - z0 * Math.sin(tiltX)
+        const z1 = y0 * Math.sin(tiltX) + z0 * Math.cos(tiltX)
+        const depth = (z1 + 1) / 2
+        const px = cx + x0 * shellR
+        const py = cy + y1 * shellR
+        const pr = (0.9 + depth * 1.9) * (1 + smoothEnergy * 0.25)
         ctx.fillStyle = pal.particle
-        ctx.globalAlpha = 0.45 + 0.5 * ((Math.sin(theta) + 1) / 2)
+        ctx.globalAlpha = 0.18 + depth * 0.72
         ctx.beginPath()
-        ctx.arc(px, py, Math.max(1, pr), 0, Math.PI * 2)
+        ctx.arc(px, py, Math.max(0.7, pr), 0, Math.PI * 2)
         ctx.fill()
       }
       ctx.globalAlpha = 1
 
-      // 4. Layered fluid harmonic membranes
-      const amp = pal.amplitude + smoothEnergy * 0.08
+      // 4. Layered fluid harmonic aurora membranes + internal caustic glow
+      const amp = pal.amplitude + smoothEnergy * 0.085
       const grad1 = ctx.createLinearGradient(cx - baseR, cy - baseR, cx + baseR, cy + baseR)
       grad1.addColorStop(0, pal.core[0])
       grad1.addColorStop(0.5, pal.core[1])
       grad1.addColorStop(1, pal.core[2])
 
       ctx.save()
-      ctx.globalAlpha = 0.45
+      ctx.globalAlpha = 0.42
       ctx.fillStyle = pal.core[2]
-      drawBlob(cx, cy, baseR * 1.09, -t * 1.1 + 1.2, amp * 1.15, 72)
+      drawBlob(cx, cy, baseR * 1.11, -t * 1.1 + 1.2, amp * 1.18, 72)
       ctx.fill()
       ctx.restore()
 
@@ -298,7 +291,31 @@ export function NeuralOrb({
       ctx.fill()
       ctx.restore()
 
-      // 5. Inner bright specular core
+      // Swirling internal aurora ribbon (shifts smoothly inside the glass sphere)
+      ctx.save()
+      ctx.globalCompositeOperation = 'screen'
+      const ribX = cx + Math.cos(t * 0.85) * baseR * 0.28
+      const ribY = cy + Math.sin(t * 1.1) * baseR * 0.24
+      const ribGrad = ctx.createRadialGradient(ribX, ribY, baseR * 0.05, ribX, ribY, baseR * 0.78)
+      ribGrad.addColorStop(0, pal.core[0])
+      ribGrad.addColorStop(1, 'rgba(0,0,0,0)')
+      ctx.fillStyle = ribGrad
+      drawBlob(cx, cy, baseR * 0.97, t * 1.25, amp * 0.8, 64)
+      ctx.fill()
+      ctx.restore()
+
+      // 5. Crisp glass rim + specular highlight
+      ctx.save()
+      const rimGrad = ctx.createLinearGradient(cx - baseR, cy - baseR, cx + baseR, cy + baseR)
+      rimGrad.addColorStop(0, 'rgba(255,255,255,0.62)')
+      rimGrad.addColorStop(0.5, 'rgba(255,255,255,0.08)')
+      rimGrad.addColorStop(1, 'rgba(255,255,255,0.34)')
+      ctx.strokeStyle = rimGrad
+      ctx.lineWidth = 1.4
+      drawBlob(cx, cy, baseR, t * 1.25, amp, 72)
+      ctx.stroke()
+      ctx.restore()
+
       const coreGrad = ctx.createRadialGradient(
         cx - baseR * 0.28,
         cy - baseR * 0.28,
@@ -307,8 +324,8 @@ export function NeuralOrb({
         cy,
         baseR * 0.95
       )
-      coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.72)')
-      coreGrad.addColorStop(0.32, 'rgba(255, 255, 255, 0.14)')
+      coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.78)')
+      coreGrad.addColorStop(0.32, 'rgba(255, 255, 255, 0.16)')
       coreGrad.addColorStop(1, 'rgba(255, 255, 255, 0)')
       ctx.fillStyle = coreGrad
       drawBlob(cx, cy, baseR * 0.92, t * 1.25, amp * 0.65, 64)
