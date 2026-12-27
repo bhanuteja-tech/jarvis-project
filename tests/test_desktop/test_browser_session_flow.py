@@ -116,9 +116,9 @@ class TestBrowserAndCredentialFlows:
     ) -> None:
         orch, session, browser, vault, collector = test_setup
 
-        # Turn 1: "open github" when no credentials exist -> asks for username
+        # Turn 1: "open my github" when no credentials exist -> asks for username
         await orch.handle_message(
-            session, {"type": "chat", "text": "open github"}, send=collector.send
+            session, {"type": "chat", "text": "open my github"}, send=collector.send
         )
         await orch.wait_for_run()
         assert session.pending_prompt is not None
@@ -188,9 +188,9 @@ class TestBrowserAndCredentialFlows:
     ) -> None:
         orch, session, browser, vault, collector = test_setup
 
-        # Turn 1: "open github" prompts for username
+        # Turn 1: "open my github" prompts for username
         await orch.handle_message(
-            session, {"type": "chat", "text": "open github"}, send=collector.send
+            session, {"type": "chat", "text": "open my github"}, send=collector.send
         )
         await orch.wait_for_run()
         assert session.pending_prompt is not None

@@ -1019,8 +1019,23 @@ class LLMComputerAgent:
                     "arguments": {"url": "https://www.youtube.com"},
                 }
 
-        # GitHub Navigation
+        # GitHub Navigation:
+        # - "open github" opens https://github.com directly (no credential hijack)
+        # - "open my github" / "open my github account" requests/uses saved username
         if "github" in g:
+            if g in {
+                "open my github",
+                "open my github account",
+                "open my github profile",
+                "go to my github",
+                "go to my github account",
+            }:
+                return {
+                    "decision": "tool_call",
+                    "thought": "Opening your GitHub account.",
+                    "tool": "browser_navigate",
+                    "arguments": {"url": "https://github.com", "service": "github", "account": True},
+                }
             if g in {"open github", "launch github", "go to github", "start github"}:
                 return {
                     "decision": "tool_call",
@@ -3011,7 +3026,13 @@ class LLMComputerAgent:
             # so personalized credentials / profiles in the vault are checked.
             if service and hasattr(self.harness, "execute_command"):
                 res = self.harness.execute_command(
-                    "open_service", {"service": service, "url": url}, session=self._current_session
+                    "open_service",
+                    {
+                        "service": service,
+                        "url": url,
+                        "account": bool(arguments.get("account", False)),
+                    },
+                    session=self._current_session,
                 )
             else:
                 # 1. Idempotency check: if current state is already at requested target
