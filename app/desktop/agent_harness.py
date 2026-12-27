@@ -852,6 +852,7 @@ class AgentHarness:
             recipient = str(params.get("recipient", "")).strip()
             message_text = str(params.get("message", "")).strip()
             platform = str(params.get("platform", "whatsapp")).strip().lower() or "whatsapp"
+            repeat_count = max(1, min(50, int(params.get("repeat_count") or 1)))
             if lower_action == "send_message" and bool(params.get("confirmed")):
                 if (
                     not self.state.pending_confirmation
@@ -862,6 +863,7 @@ class AgentHarness:
                         "app": platform,
                         "recipient": recipient,
                         "message": message_text,
+                        "repeat_count": repeat_count,
                     }
                 res = self.messaging_controller.execute_confirmed_send()
                 if session is not None:
@@ -872,9 +874,10 @@ class AgentHarness:
                     action="send_message",
                     details={**res, "computer_state": self.state.to_dict()},
                 )
-            res = self.messaging_controller.prepare_message(
-                recipient, message_text, app_name=platform
-            )
+            prep_kw: dict[str, Any] = {"app_name": platform}
+            if repeat_count > 1:
+                prep_kw["repeat_count"] = repeat_count
+            res = self.messaging_controller.prepare_message(recipient, message_text, **prep_kw)
             if session is not None and res.get("needs_confirmation"):
                 session.pending_prompt = res.get("pending_confirmation")
             return HarnessResult(

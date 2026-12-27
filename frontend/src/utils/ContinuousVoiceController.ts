@@ -127,6 +127,9 @@ export class ContinuousVoiceController {
   private isUploadingUtterance = false
   private utteranceStartedAt = 0
   private lastSpeechAt = 0
+  private consecutiveSpeechFrames = 0
+  private bargeInFrames = 0
+  private speakingStartedAt = 0
   private noiseFloor = 0.015
 
   // Fallback SpeechRecognition state (Mode 2)
@@ -351,7 +354,7 @@ export class ContinuousVoiceController {
     this.interimTranscript = ''
 
     this.sttMode = await this.detectSttMode()
-    this.addEvent('STT_MODE', this.sttMode === 'server' ? 'elevenlabs_scribe' : 'browser')
+    this.addEvent('STT_MODE', this.sttMode === 'server' ? 'server_stt' : 'browser')
 
     if (this.sttMode === 'server') {
       return this.startServerVadLoop()
@@ -440,10 +443,25 @@ export class ContinuousVoiceController {
         this.abortForError('Microphone API is not available in this browser.')
         return false
       }
+      const baseConstraints: MediaTrackConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      }
       const audioConstraint: MediaTrackConstraints = this.selectedDeviceId
-        ? { deviceId: { exact: this.selectedDeviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: true }
-        : { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-      this.micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint })
+        ? { deviceId: { exact: this.selectedDeviceId }, ...baseConstraints }
+        : baseConstraints
+      try {
+        this.micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint })
+      } catch (constraintErr) {
+        if (this.selectedDeviceId) {
+          this.micStream = await navigator.mediaDevices.getUserMedia({
+            audio: { deviceId: { exact: this.selectedDeviceId } },
+          })
+        } else {
+          throw constraintErr
+        }
+      }
       const track = this.micStream.getAudioTracks()[0]
       this.activeMicLabel = track?.label || 'Default microphone'
       this.activeMicMuted = Boolean(track?.muted)
@@ -490,7 +508,7 @@ export class ContinuousVoiceController {
     this.noiseFloor = 0.005
     this.interimTranscript = 'Speak now...'
     this.setState('LISTENING')
-    this.addEvent('SESSION_START', 'elevenlabs_scribe_rms_vad')
+    this.addEvent('SESSION_START', 'local_whisper_rms_vad')
 
     // 40ms time-domain RMS VAD polling loop
     this.vadTimer = setInterval(() => this.pollVadFrame(), 40)
@@ -515,6 +533,9 @@ export class ContinuousVoiceController {
     this.recordedChunks = []
     this.isCapturingUtterance = false
     this.isUploadingUtterance = false
+    this.consecutiveSpeechFrames = 0
+    this.bargeInFrames = 0
+    this.speakingStartedAt = 0
     if (this.micStream) {
       this.micStream.getTracks().forEach((t) => t.stop())
       this.micStream = null
@@ -558,20 +579,68 @@ export class ContinuousVoiceController {
     // Scale for orb & UI mic bar visibility (normal speech ~0.02-0.2 -> 0.16-1.0)
     this.currentAudioLevel = Math.min(1, rms * 10.0)
 
-    // Never record Jarvis's own voice while speaking, uploading, or executing
+    const now = Date.now()
+    const speechThreshold = Math.max(0.014, Math.min(0.06, this.noiseFloor * 2.5))
+
+    // Gemini-Live / ChatGPT-Voice style real-time barge-in:
+    // Keep monitoring the mic while Jarvis is speaking or working so the user
+    // can interrupt naturally and have their new sentence captured from word 1!
+    if (this.state === 'SPEAKING' || this.ttsStatus === 'SPEAKING') {
+      // Grace period avoids self-triggering on initial speaker-open pop.
+      if (this.speakingStartedAt && now - this.speakingStartedAt < 280) {
+        this.bargeInFrames = 0
+        return
+      }
+      const bargeThreshold = Math.max(0.032, speechThreshold * 2.1)
+      if (rms >= bargeThreshold) {
+        this.bargeInFrames += 1
+        if (this.bargeInFrames >= 4 && !this.isUploadingUtterance) {
+          this.bargeInFrames = 0
+          this.interruptAndListen(now)
+        }
+      } else {
+        this.bargeInFrames = 0
+      }
+      return
+    }
+
+    if (this.state === 'EXECUTING' || this.state === 'ROUTING' || this.state === 'OBSERVING') {
+      if (this.isUploadingUtterance) {
+        this.bargeInFrames = 0
+        return
+      }
+      const interruptThreshold = Math.max(0.024, speechThreshold * 1.5)
+      if (rms >= interruptThreshold) {
+        this.bargeInFrames += 1
+        if (this.bargeInFrames >= 3) {
+          this.bargeInFrames = 0
+          this.interruptAndListen(now)
+        }
+      } else {
+        this.bargeInFrames = 0
+      }
+      return
+    }
+
     if (this.state !== 'LISTENING' && this.state !== 'TRANSCRIBING') {
       return
     }
     if (this.isUploadingUtterance) return
 
-    const now = Date.now()
-    const speechThreshold = Math.max(0.010, Math.min(0.05, this.noiseFloor * 2.1))
+    this.bargeInFrames = 0
 
     if (!this.isCapturingUtterance) {
       if (rms < speechThreshold) {
+        this.consecutiveSpeechFrames = 0
         this.noiseFloor = Math.max(0.002, this.noiseFloor * 0.96 + rms * 0.04)
         return
       }
+      this.consecutiveSpeechFrames += 1
+      // Require 2 consecutive frames (~80ms) so clicks/fan pops don't trigger recording.
+      if (this.consecutiveSpeechFrames < 2) {
+        return
+      }
+      this.consecutiveSpeechFrames = 0
       this.beginUtteranceRecording(now)
       return
     }
@@ -582,8 +651,8 @@ export class ContinuousVoiceController {
 
     const silenceMs = now - this.lastSpeechAt
     const durationMs = now - this.utteranceStartedAt
-    // Auto-submit after 900ms silence (if utterance >= 350ms) or 12s max cap
-    if ((silenceMs >= 900 && durationMs >= 350) || durationMs >= 12000) {
+    // Auto-submit after 750ms silence (if utterance >= 350ms) or 10s max cap
+    if ((silenceMs >= 750 && durationMs >= 350) || durationMs >= 10000) {
       this.finishUtteranceRecording()
     }
   }
@@ -837,7 +906,8 @@ export class ContinuousVoiceController {
       this.latencies.finalToRouterMs = Math.max(0, now - this.finalTranscriptTimestamp)
     }
     if (this.sendVoiceTurnFn) {
-      this.addEvent('VOICE_TURN_SENT', transcript)
+      this.generation += 1
+      this.addEvent('VOICE_TURN_SENT', `${transcript} (gen ${this.generation})`)
       this.sendVoiceTurnFn(transcript, this.generation)
       if (this.isActive) this.setState('EXECUTING')
     }
@@ -866,9 +936,13 @@ export class ContinuousVoiceController {
     isAcknowledgment?: boolean
     isTermination?: boolean
   }): void {
-    if (payload.generation !== undefined && payload.generation !== this.generation) {
-      this.addEvent('STALE_RESPONSE_DROPPED', `gen ${payload.generation}`)
+    if (payload.generation !== undefined && payload.generation < this.generation) {
+      this.addEvent('STALE_RESPONSE_DROPPED', `gen ${payload.generation} < ${this.generation}`)
       return
+    }
+    if (payload.generation !== undefined && payload.generation > this.generation) {
+      // Keep client generation aligned when backend auto-advanced past a cancelled run.
+      this.generation = payload.generation
     }
     this.responseTimestamp = Date.now()
     const cleanedText = cleanVoiceText(payload.text || '')
@@ -878,6 +952,8 @@ export class ContinuousVoiceController {
     }
 
     this.ttsStatus = 'SPEAKING'
+    this.speakingStartedAt = Date.now()
+    this.bargeInFrames = 0
     this.setState('SPEAKING')
     this.addEvent('TTS_START', cleanedText.slice(0, 30))
     if (this.sttMode === 'browser') this.stopRecognitionCleanly()
@@ -920,6 +996,29 @@ export class ContinuousVoiceController {
     })
   }
 
+  /** Immediately cut off Jarvis speech/work and start recording the user's interruption. */
+  private interruptAndListen(now: number): void {
+    this.addEvent('BARGE_IN_VOICE', `gen ${this.generation}`)
+    ttsManager.stop()
+    if (this.keepAliveInterval) {
+      clearInterval(this.keepAliveInterval)
+      this.keepAliveInterval = null
+    }
+    this.ttsStatus = 'IDLE'
+    this.speakingStartedAt = 0
+    this.interimTranscript = 'Listening...'
+    if (this.sendVoiceBargeInFn) this.sendVoiceBargeInFn(this.generation)
+    this.generation += 1
+    if (this.sttMode === 'server' && this.micStream) {
+      this.beginUtteranceRecording(now)
+    } else {
+      this.setState('INTERRUPTED')
+      setTimeout(() => {
+        if (this.isActive && !this.userExplicitlyStopped) this.resumeListening()
+      }, 100)
+    }
+  }
+
   public bargeIn(): void {
     this.addEvent('BARGE_IN', `gen ${this.generation}`)
     ttsManager.stop()
@@ -928,6 +1027,7 @@ export class ContinuousVoiceController {
       this.keepAliveInterval = null
     }
     this.ttsStatus = 'IDLE'
+    this.speakingStartedAt = 0
     if (this.sendVoiceBargeInFn) this.sendVoiceBargeInFn(this.generation)
     this.generation += 1
     this.setState('INTERRUPTED')

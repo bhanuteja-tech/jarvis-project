@@ -74,7 +74,7 @@ class GeminiComputerUseProvider:
         self.model_name = (
             self._settings.gemini_model.strip()
             or getattr(self._settings, "gemini_computer_use_model", "")
-            or "gemini-2.5-flash"
+            or "gemini-3.1-flash-lite"
         )
         self.enabled = bool(self._api_key) and getattr(
             self._settings, "gemini_computer_use_enabled", True

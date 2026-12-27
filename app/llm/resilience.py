@@ -128,7 +128,7 @@ async def execute_with_retry(
 
 # Cooldown windows for unhealthy providers so callers stop wasting latency on
 # exhausted quotas (402), bad keys (401/403), missing models (404), or outages.
-AUTH_OR_QUOTA_COOLDOWN_SECONDS = 300.0
+AUTH_OR_QUOTA_COOLDOWN_SECONDS = 3600.0
 TRANSIENT_COOLDOWN_SECONDS = 30.0
 
 

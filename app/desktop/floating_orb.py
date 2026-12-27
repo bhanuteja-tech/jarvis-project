@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_WS_URL = "ws://127.0.0.1:8000/ws/computer"
 DEFAULT_UI_URL = "http://127.0.0.1:8000/app/computer"
+DEFAULT_ACTIVITY_URL = "http://127.0.0.1:8000/api/voice/activity"
+_SINGLE_INSTANCE_PORT = 47621
 
 # Sentinel chroma-key color made 100% transparent on Windows (never used in UI).
 _CHROMA_KEY = "#010203"
@@ -261,6 +263,9 @@ class FloatingOrbHUD:
                 self.root.attributes("-alpha", 0.94)
 
         self._orb_size = 76
+        self._mini_size = 24
+        self._parked = False
+        self._last_activity_seq = -1
         self._orb_state = "connecting"
         self._phase = 0.0
         self._last_frame_t = time.monotonic()
@@ -295,12 +300,22 @@ class FloatingOrbHUD:
         self.orb_label.bind("<ButtonRelease-1>", self._on_orb_release)
         self.orb_label.bind("<Enter>", lambda _e: setattr(self, "_hovered", True))
         self.orb_label.bind("<Leave>", lambda _e: setattr(self, "_hovered", False))
-        # Right-click menu fallback (always easy to Exit or Open UI)
+        # Right-click menu fallback (Park keeps listening; Quit closes fully)
         self.menu = tk.Menu(self.root, tearoff=0, bg="#0f172a", fg="#e2e8f0")
-        self.menu.add_command(label="Toggle command bar (Alt+Space)", command=lambda: self._set_expanded(not self._expanded))
-        self.menu.add_command(label="Open Jarvis UI (Voice + Full View)", command=lambda: webbrowser.open(self.ui_url))
+        self.menu.add_command(
+            label="Toggle command bar (Alt+Space)",
+            command=lambda: self._wake_and_expand(),
+        )
+        self.menu.add_command(
+            label="Open Jarvis UI (Voice + Full View)",
+            command=lambda: webbrowser.open(self.ui_url),
+        )
         self.menu.add_separator()
-        self.menu.add_command(label="Exit Floating Orb", command=self.close)
+        self.menu.add_command(
+            label="Minimize to Corner Dot (Auto-wakes on voice)",
+            command=self._park_to_dot,
+        )
+        self.menu.add_command(label="Quit Orb Completely", command=self.close)
         self.orb_label.bind("<Button-3>", self._show_context_menu)
 
         # Sleek Dynamic Island–style pill (hidden while collapsed!)
@@ -327,12 +342,12 @@ class FloatingOrbHUD:
 
         btn_exit = tk.Button(
             self.header_row,
-            text="Exit",
-            command=self.close,
+            text="Hide",
+            command=self._park_to_dot,
             bg="#1e293b",
-            fg="#fb7185",
+            fg="#fbbf24",
             activebackground="#334155",
-            activeforeground="#fecdd3",
+            activeforeground="#fde68a",
             relief="flat",
             font=("Segoe UI", 8),
             padx=7,
@@ -433,9 +448,53 @@ class FloatingOrbHUD:
 
         self._set_orb_state("connecting", "Connecting to Jarvis...")
         self.bridge.start()
+        self._start_activity_watcher()
         if enable_hotkey:
             self._start_global_hotkey()
         self._tick()
+
+    def _start_activity_watcher(self) -> None:
+        """Poll zero-PII /api/voice/activity so the orb wakes back up when you speak."""
+        import urllib.request
+
+        def _poll() -> None:
+            while not self.bridge._stop.is_set():
+                try:
+                    with urllib.request.urlopen(DEFAULT_ACTIVITY_URL, timeout=1.5) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                    seq = int(data.get("seq", 0) or 0)
+                    state = str(data.get("state") or "listening")
+                    if self._last_activity_seq < 0:
+                        self._last_activity_seq = seq
+                    elif seq > self._last_activity_seq:
+                        self._last_activity_seq = seq
+                        self.incoming.put({"_hud": "wake", "state": state})
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(1.0 if self._parked else 2.5)
+
+        t = threading.Thread(target=_poll, name="jarvis-orb-activity", daemon=True)
+        t.start()
+
+    def _park_to_dot(self) -> None:
+        """Shrink to a tiny subtle always-on-top dot; wakes automatically on voice or Alt+Space."""
+        self._set_expanded(False)
+        self._parked = True
+        self.root.attributes("-topmost", True)
+
+    def _wake_from_dot(self, state: str | None = None) -> None:
+        self._parked = False
+        self.root.deiconify()
+        self.root.attributes("-topmost", True)
+        if state:
+            self._set_orb_state(state)
+
+    def _wake_and_expand(self) -> None:
+        if self._parked:
+            self._wake_from_dot("ready")
+            self._set_expanded(True)
+        else:
+            self._set_expanded(not self._expanded)
 
     def _start_global_hotkey(self) -> None:
         """Bind Alt+Space globally so the orb pops open from ANY app."""
@@ -472,7 +531,7 @@ class FloatingOrbHUD:
 
     def _on_orb_release(self, _event: Any) -> None:
         if not self._drag_moved:
-            self._set_expanded(not self._expanded)
+            self._wake_and_expand()
         self._drag_origin = None
 
     def _set_expanded(self, expanded: bool) -> None:
@@ -517,7 +576,8 @@ class FloatingOrbHUD:
         if not text:
             return
         if text.lower() in {"exit", "quit", "exit jarvis", "close orb"}:
-            self.close()
+            self.entry.delete(0, "end")
+            self._park_to_dot()
             return
         self.entry.delete(0, "end")
         self._set_orb_state("working", f"Running: {text}")
@@ -533,12 +593,19 @@ class FloatingOrbHUD:
         if "_hud" in ev:
             kind = ev.get("_hud")
             if kind == "toggle_expand":
-                self._set_expanded(not self._expanded)
+                self._wake_and_expand()
+            elif kind == "wake":
+                if self._parked:
+                    self._wake_from_dot(str(ev.get("state") or "listening"))
+                else:
+                    self._set_orb_state(str(ev.get("state") or "listening"))
             else:
                 self._set_orb_state(str(ev.get("state") or "ready"), str(ev.get("text") or ""))
             return
         etype = ev.get("type")
         data = ev.get("data") or {}
+        if etype in ("agent_started", "confirmation_required") and self._parked:
+            self._wake_from_dot("working" if etype == "agent_started" else "approval")
         if etype == "agent_started":
             self._set_orb_state("working", "Planning...")
         elif etype == "computer_plan_ready":
@@ -579,15 +646,16 @@ class FloatingOrbHUD:
         speed = _STATE_STYLES[self._orb_state][5]
         self._phase += dt * speed
 
+        render_size = self._mini_size if self._parked else self._orb_size
         frame = _render_orb_frame(
-            size=self._orb_size,
+            size=render_size,
             state=self._orb_state,
             phase=self._phase,
             hovered=self._hovered,
         )
         self._photo_ref = self._ImageTk.PhotoImage(frame)
         self.orb_label.configure(image=self._photo_ref)
-        self.root.after(36, self._tick)  # ~28 fps silky smooth, low CPU
+        self.root.after(70 if self._parked else 36, self._tick)  # low CPU when parked!
 
     def close(self) -> None:
         self.bridge.stop()
@@ -603,7 +671,20 @@ class FloatingOrbHUD:
 
 
 def launch_floating_orb(*, ws_url: str = DEFAULT_WS_URL, ui_url: str = DEFAULT_UI_URL) -> int:
-    """Launch the transparent always-on-top orb HUD. Returns 0 cleanly on exit."""
+    """Launch the transparent always-on-top orb HUD (single-instance). Returns 0 cleanly."""
+    import socket
+
+    lock_sock: socket.socket | None = None
+    try:
+        lock_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        lock_sock.bind(("127.0.0.1", _SINGLE_INSTANCE_PORT))
+        lock_sock.listen(1)
+    except OSError:
+        logger.info("Floating orb HUD already running (port %d busy).", _SINGLE_INSTANCE_PORT)
+        if lock_sock is not None:
+            lock_sock.close()
+        return 0
+
     try:
         hud = FloatingOrbHUD(ws_url=ws_url, ui_url=ui_url)
         hud.run()
@@ -611,6 +692,11 @@ def launch_floating_orb(*, ws_url: str = DEFAULT_WS_URL, ui_url: str = DEFAULT_U
     except Exception as exc:  # noqa: BLE001
         logger.error("Floating orb HUD failed to start: %s", exc)
         return 1
+    finally:
+        try:
+            lock_sock.close()
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":

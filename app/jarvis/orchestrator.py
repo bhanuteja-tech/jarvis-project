@@ -126,7 +126,11 @@ class JarvisOrchestrator:
 
     @staticmethod
     def _get_immediate_ack(user_text: str) -> str | None:
-        """Immediate conversational acknowledgment before asynchronous execution."""
+        """Immediate acknowledgment ONLY for concrete desktop/browser actions.
+
+        Greetings, casual chat, questions, and unrecognized text return ``None``
+        so Jarvis answers directly instead of repeating ``"Sure — on it."``.
+        """
         t = user_text.lower().strip().rstrip(".!?")
         if "edge" in t:
             return "Opening Edge."
@@ -144,11 +148,11 @@ class JarvisOrchestrator:
             return "Opening Desktop."
         if "downloads" in t:
             return "Opening Downloads."
-        if "close" in t or "tab" in t:
+        if "close" in t and "tab" in t:
             return "Closing tab."
-        if "back" in t:
+        if t in {"go back", "back"}:
             return "Going back."
-        return "Sure — on it."
+        return None
 
     # ------------------------------------------------------------------
     async def _narrate_reply(
@@ -740,6 +744,8 @@ class JarvisOrchestrator:
 
                     task_mgr = TaskManager()
                 task_mgr.invalidate_generation(barge_gen)
+            if hasattr(session, "computer_agent") and session.computer_agent is not None:
+                session.computer_agent.cancel_current_task()
             await self._cancel(emitter)
             return
 
@@ -983,6 +989,12 @@ class JarvisOrchestrator:
 
             if is_voice:
                 logger.info("VOICE TURN RECEIVED: %r (generation=%s)", text, generation)
+                try:
+                    from app.api.routes.voice import record_activity
+
+                    record_activity("working")
+                except Exception:  # noqa: BLE001
+                    pass
                 # Check for explicit session termination commands
                 cleaned_lower = re.sub(r"[^\w\s]", "", text.strip().lower())
                 TERMINATION_PHRASES = {
@@ -1231,7 +1243,8 @@ class JarvisOrchestrator:
                     await emitter.emit(ev.EventType.AGENT_COMPLETED, run_id=run_id)
                     return
 
-                # 4. Single-flight task management: cancel active task and invalidate generation
+                # 4. Single-flight task management: cancel active task and keep generation valid
+                run_generation = generation
                 had_active = self._current_task is not None and not self._current_task.done()
                 if had_active:
                     if hasattr(session, "computer_agent") and session.computer_agent is not None:
@@ -1242,8 +1255,21 @@ class JarvisOrchestrator:
                         code="replaced_by_new_request",
                         message="Previous request replaced by a new one.",
                     )
+                if (
+                    run_generation is not None
+                    and hasattr(session, "computer_agent")
+                    and session.computer_agent is not None
+                ):
+                    agent_gen = int(getattr(session.computer_agent, "current_generation", 0) or 0)
+                    if run_generation < agent_gen:
+                        run_generation = agent_gen
+                task_mgr = getattr(session, "task_manager", None)
+                if run_generation is not None and task_mgr is not None:
+                    while not task_mgr.is_generation_valid(run_generation):
+                        run_generation += 1
 
-                # 5. Immediate acknowledgement for fast responsiveness (Rule 2.A & 55)
+                # 5. Immediate UI acknowledgment for clear desktop/browser commands only
+                #    (never spam "Sure — on it." or steal TTS before the real reply).
                 ack = self._get_immediate_ack(text)
                 if ack:
                     await emitter.emit(
@@ -1251,11 +1277,6 @@ class JarvisOrchestrator:
                         text=ack,
                         is_voice=is_voice,
                     )
-                    if is_voice:
-                        await self._speak(
-                            emitter, None, ack,
-                            is_voice=True, generation=generation, is_acknowledgment=True
-                        )
 
                 # 6. Start authoritative ComputerAgent run
                 self._run_counter += 1
@@ -1276,7 +1297,7 @@ class JarvisOrchestrator:
                         run_id,
                         session=session,
                         is_voice=is_voice,
-                        generation=generation,
+                        generation=run_generation,
                     ),
                 )
                 return

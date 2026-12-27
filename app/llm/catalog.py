@@ -259,7 +259,7 @@ def model_for_provider(name: str, settings: Settings) -> str:
     if key == "moonshot":
         return (settings.moonshot_model or "").strip() or generic or "moonshot-v1-8k"
     if key == "gemini":
-        return (settings.gemini_model or "").strip() or generic or "gemini-2.0-flash"
+        return (settings.gemini_model or "").strip() or generic or "gemini-3.1-flash-lite"
     if key == "anthropic":
         return (settings.anthropic_model or "").strip() or generic or "claude-3-5-sonnet-20241022"
     if key == "ollama":

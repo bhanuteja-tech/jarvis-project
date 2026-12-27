@@ -21,6 +21,23 @@ router = APIRouter(tags=["voice"])
 
 DEFAULT_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"  # Rachel (default ElevenLabs female voice)
 _VOICE_ID_RE = re.compile(r"^[A-Za-z0-9]{10,64}$")
+
+# Lightweight zero-PII activity beacon so the always-on-top Floating Desktop Orb
+# wakes back up automatically whenever the user speaks or starts a task in any tab.
+_activity_state: dict[str, Any] = {"seq": 0, "state": "idle", "updated_at": 0.0}
+
+
+def record_activity(state: str = "working") -> None:
+    """Record a non-PII voice/task activity pulse for the Floating Desktop Orb."""
+    _activity_state["seq"] = int(_activity_state["seq"]) + 1
+    _activity_state["state"] = state
+    _activity_state["updated_at"] = time.time()
+
+
+@router.get("/api/voice/activity")
+async def voice_activity() -> dict[str, Any]:
+    """Return latest zero-PII activity sequence so the floating orb wakes on use."""
+    return dict(_activity_state)
 _VALID_TTS_PROVIDERS = {"kokoro", "browser", "elevenlabs"}
 _MAX_STT_BYTES = 10 * 1024 * 1024  # 10 MB cap
 _ALLOWED_AUDIO_TYPES = {
@@ -213,6 +230,8 @@ async def speech_to_text(
             timeout=25.0,
         )
         latency_ms = round((time.perf_counter() - t0) * 1000)
+        if result.get("text"):
+            record_activity("listening")
         logger.info(
             "Voice STT faster_whisper ok bytes=%d chars=%d dur=%.2fs latency_ms=%d",
             len(audio_bytes),

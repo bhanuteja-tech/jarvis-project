@@ -236,3 +236,289 @@ def test_execute_confirmed_send_refuses_wrong_open_chat_header() -> None:
     assert "Chelli" in res["message"]
     # CRITICAL: zero characters typed, zero Enter pressed!
     assert inp.calls == []
+
+
+def test_uia_header_and_composer_on_maximized_whatsapp_webview2() -> None:
+    """Regression: scrolled date/time overlays under the WhatsApp header hid the
+    real contact name, and pane_left=0.30 missed the composer on 1920px windows.
+    """
+    from app.desktop.messaging_controller import MessagingController, _recipient_matches_label
+
+    class _Rect:
+        def __init__(self, left: int, top: int, right: int, bottom: int) -> None:
+            self.left = left
+            self.top = top
+            self.right = right
+            self.bottom = bottom
+
+        def width(self) -> int:
+            return self.right - self.left
+
+        def height(self) -> int:
+            return self.bottom - self.top
+
+    class _Node:
+        def __init__(
+            self, ct: str, name: str, rect: _Rect, children: list[_Node] | None = None
+        ) -> None:
+            self.ControlTypeName = ct
+            self.Name = name
+            self.BoundingRectangle = rect
+            self._children = children or []
+
+        def GetChildren(self) -> list[_Node]:
+            return self._children
+
+    doc_rect = _Rect(-8, -8, 1928, 1040)
+    doc = _Node(
+        "DocumentControl",
+        "WhatsApp",
+        doc_rect,
+        children=[
+            _Node("TextControl", "18/12/2026", _Rect(1145, 80, 1209, 95)),
+            _Node("TextControl", "7:14 pm", _Rect(1784, 46, 1828, 61)),
+            _Node("TextControl", "Delivered", _Rect(1831, 45, 1847, 62)),
+            _Node("TextControl", "MACHALA CHETAN REDDY", _Rect(515, 60, 712, 80)),
+            _Node("EditControl", "", _Rect(133, 114, 372, 135)),
+            _Node(
+                "EditControl",
+                "Type a message to MACHALA CHETAN REDDY",
+                _Rect(548, 982, 1857, 1006),
+            ),
+        ],
+    )
+    mc = MessagingController()
+    hdr = mc._uia_read_active_chat_header(doc, doc_rect)
+    assert "MACHALA CHETAN REDDY" in hdr
+    assert "18/12/2026" not in hdr
+    assert "7:14 pm" not in hdr
+    assert "Delivered" not in hdr
+    assert _recipient_matches_label("machala chetan reddy", hdr) is True
+    assert _recipient_matches_label("lohith", hdr) is False
+    comp = mc._uia_locate_composer(doc, doc_rect)
+    assert comp is not None
+    assert "MACHALA CHETAN REDDY" in comp.Name
+
+
+def test_parse_whatsapp_send_intent_multiword_and_repeat_count() -> None:
+    from app.computer.agent import LLMComputerAgent
+
+    agent = LLMComputerAgent()
+
+    # Exact screenshot case 1: multi-word contact must NEVER truncate to "matcha"!
+    d1 = agent._system0_deterministic_decision("Send hi to matcha la chaitan refi.")
+    assert d1 is not None
+    assert d1["tool"] == "prepare_message"
+    assert d1["arguments"]["recipient"] == "matcha la chaitan refi"
+    assert d1["arguments"]["message"] == "hi"
+    assert "repeat_count" not in d1["arguments"]
+
+    # Exact screenshot case 2: wake prefix + repeat count ("for 20 times") must split cleanly!
+    d2 = agent._system0_deterministic_decision(
+        "Hi Jarvis. Open WhatsApp and send Hi for 20 times to gain."
+    )
+    assert d2 is not None
+    assert d2["tool"] == "prepare_message"
+    assert d2["arguments"]["recipient"] == "gain"
+    assert d2["arguments"]["message"] == "Hi"
+    assert d2["arguments"]["repeat_count"] == 20
+    assert "20 times" in d2["thought"]
+
+    # Other natural repeat phrasings
+    d3 = agent._system0_deterministic_decision("send hi to Lohith Kumar twice on whatsapp")
+    assert d3 is not None
+    assert d3["arguments"] == {
+        "recipient": "Lohith Kumar",
+        "message": "hi",
+        "platform": "whatsapp",
+        "repeat_count": 2,
+    }
+
+    d4 = agent._system0_deterministic_decision(
+        "send a whatsapp message to Alice Bob saying good morning 5 times"
+    )
+    assert d4 is not None
+    assert d4["arguments"] == {
+        "recipient": "Alice Bob",
+        "message": "good morning",
+        "platform": "whatsapp",
+        "repeat_count": 5,
+    }
+
+    # Must NOT hijack email commands
+    assert agent._parse_whatsapp_send_intent("send email to Alice saying hi") is None
+
+
+def test_messaging_controller_repeat_count_staged_and_executed_safely() -> None:
+    from app.desktop.messaging_controller import MessagingController
+
+    class _FakeWin:
+        def find_window(self, name: str, app_canonical: str = "") -> dict[str, object]:
+            return {"window_id": "1", "hwnd": 1, "title": "WhatsApp", "pid": 1}
+
+        def bring_to_front(self, hwnd: int) -> dict[str, object]:
+            return {"success": True}
+
+    class _FakeInput:
+        def __init__(self) -> None:
+            self.typed: list[str] = []
+            self.keys: list[str] = []
+
+        def hotkey(self, keys: list[str]) -> dict[str, object]:
+            return {"success": True}
+
+        def type_text(self, text: str) -> dict[str, object]:
+            self.typed.append(text)
+            return {"success": True}
+
+        def press_key(self, key: str) -> dict[str, object]:
+            self.keys.append(key)
+            return {"success": True}
+
+    class _NoUi:
+        is_available = False
+
+    inp = _FakeInput()
+    mc = MessagingController(
+        window_controller=_FakeWin(),
+        input_controller=inp,
+        ui_automation=_NoUi(),
+    )
+    prep = mc.prepare_message("Gane", "Hi", app_name="whatsapp", repeat_count=3)
+    assert prep["success"] is True
+    assert prep["needs_confirmation"] is True
+    assert prep["repeat_count"] == 3
+    assert "(3 times)" in prep["message"]
+    assert inp.typed == ["Gane"]  # ONLY search input, zero message sent before confirmation!
+
+    sent = mc.execute_confirmed_send()
+    assert sent["success"] is True
+    assert sent["sent_count"] == 3
+    assert "3 times" in sent["message"]
+    assert inp.typed[1:] == ["Hi", "Hi", "Hi"]
+    assert inp.keys == ["enter", "enter", "enter"]
+
+    # Clamp excessive repeat counts to safety limit of 50
+    clamped = mc.prepare_message("Gane", "Hi", app_name="whatsapp", repeat_count=999)
+    assert clamped["repeat_count"] == 50
+
+
+def test_barge_in_does_not_drop_next_voice_turn_reply() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.config.settings import Settings
+    from app.jarvis.orchestrator import JarvisOrchestrator
+    from app.jarvis.sessions import InMemorySessionStore
+
+    emitted: list[dict[str, object]] = []
+
+    async def fake_send(env: dict[str, object]) -> None:
+        emitted.append(env)
+
+    class _FakeAgent:
+        def __init__(self) -> None:
+            self.current_generation = 5
+            self.state = SimpleNamespace(pending_confirmation=None)
+
+        def cancel_current_task(self) -> None:
+            self.current_generation += 1
+
+        async def run(self, text: str, generation: int | None = None, **kwargs: object):
+            yield {
+                "agent_event_type": "response",
+                "text": "I couldn't find a chat matching 'gain' in WhatsApp.",
+                "generation": generation,
+                "verified": False,
+            }
+            yield {
+                "agent_event_type": "task_completed",
+                "generation": generation,
+                "verified": False,
+            }
+
+    async def run_test() -> None:
+        store = InMemorySessionStore()
+        session = store.get_or_create("barge-in-gen-test")
+        session.mode = "computer"
+        session.computer_agent = _FakeAgent()
+        orch = JarvisOrchestrator(Settings(jarvis_assistant_llm_enabled=False), session_store=store)
+        await orch.handle_message(
+            session, {"type": "voice_barge_in", "generation": 5}, send=fake_send
+        )
+        await orch.handle_message(
+            session, {"type": "voice_turn", "text": "Hi", "generation": 2}, send=fake_send
+        )
+        if orch._current_task is not None:
+            await asyncio.wait_for(orch._current_task, timeout=5.0)
+
+    asyncio.run(run_test())
+    msgs = [e for e in emitted if e.get("type") == "assistant_message"]
+    assert msgs, f"next turn reply was dropped! emitted={[e.get('type') for e in emitted]}"
+    assert msgs[-1]["data"]["generation"] > 5
+
+
+def test_minimize_folder_strips_folder_suffix_and_close_youtube_targets_tab() -> None:
+    from app.computer.agent import LLMComputerAgent
+
+    agent = LLMComputerAgent()
+    d_min = agent._system0_deterministic_decision("Minimize the desktop folder.")
+    assert d_min is not None
+    assert d_min["tool"] == "snap_window"
+    assert d_min["arguments"] == {"window": "desktop", "position": "minimize"}
+
+    d_max = agent._system0_deterministic_decision("maximize music folder")
+    assert d_max is not None
+    assert d_max["arguments"] == {"window": "music", "position": "maximize"}
+
+    d_close_yt = agent._system0_deterministic_decision("close youtube")
+    assert d_close_yt is not None
+    assert d_close_yt["tool"] == "browser_close_tab"
+    assert d_close_yt["arguments"] == {"identifier": "youtube"}
+
+    d_close_yt2 = agent._system0_deterministic_decision("close the youtube tab")
+    assert d_close_yt2 is not None
+    assert d_close_yt2["tool"] == "browser_close_tab"
+    assert d_close_yt2["arguments"] == {"identifier": "youtube"}
+
+
+def test_open_file_remembers_previous_folder_context(tmp_path, monkeypatch) -> None:
+    from pathlib import Path
+
+    from app.computer.agent import LLMComputerAgent
+
+    fake_home = tmp_path / "home"
+    music_dir = fake_home / "Music"
+    desktop_dir = fake_home / "Desktop"
+    music_dir.mkdir(parents=True)
+    desktop_dir.mkdir(parents=True)
+    resume_music = music_dir / "Final Resume.pdf"
+    resume_music.write_bytes(b"%PDF-1.4 music")
+    resume_desktop = desktop_dir / "Final Resume.pdf"
+    resume_desktop.write_bytes(b"%PDF-1.4 desktop")
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    agent = LLMComputerAgent()
+    # Explicit folder request
+    d_exp = agent._system0_deterministic_decision("Open final resume in music folder.")
+    assert d_exp is not None
+    assert d_exp["tool"] == "open_file"
+    assert Path(d_exp["arguments"]["path"]) == resume_music
+
+    # Remembered previous folder context ("Music" opened earlier -> picks Music over Desktop!)
+    agent.typed_context.last_opened_folder = "Music"
+    d_ctx = agent._system0_deterministic_decision("Open final resume.")
+    assert d_ctx is not None
+    assert d_ctx["tool"] == "open_file"
+    assert Path(d_ctx["arguments"]["path"]) == resume_music
+
+    # Must truthfully report when an explicit folder lacks the requested file
+    d_miss = agent._system0_deterministic_decision("Open nonexistent doc in music folder.")
+    assert d_miss is not None
+    assert d_miss["decision"] == "complete"
+    assert "couldn't find" in d_miss["response"].lower()
+
+    # Must never hijack normal app/site commands
+    d_yt = agent._system0_deterministic_decision("Open YouTube.")
+    assert d_yt is not None and d_yt["tool"] == "browser_navigate"

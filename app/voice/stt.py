@@ -1,7 +1,8 @@
 """Local free Speech-to-Text engine using ``faster-whisper`` (CTranslate2 CPU int8).
 
 Optimized for low-RAM (8 GB) Windows/Linux/macOS machines:
-- Default model: ``tiny.en`` (~75 MB on disk, ~150-250 MB RAM, fast CPU inference).
+- Default model: ``base.en`` (~145 MB on disk, ~160 MB RAM over Kokoro).
+  Set ``WHISPER_MODEL=tiny.en`` for minimum RAM on tight machines.
 - Lazy singleton initialization protected by ``threading.Lock``.
 - Thread-safe transcription serialized behind ``_transcribe_lock``.
 - 30s init-failure cooldown so missing packages/models fail fast to fallback.
@@ -25,6 +26,81 @@ logger = logging.getLogger(__name__)
 
 _INIT_FAILURE_COOLDOWN_SECONDS = 30.0
 
+DEFAULT_WHISPER_INITIAL_PROMPT = (
+    "Hi Jarvis. Open YouTube, Chrome, Edge, VS Code, WhatsApp, GitHub, "
+    "Notepad, Downloads, Desktop, Music. Search, scroll down, volume, "
+    "system status, send message, stop, bye Jarvis."
+)
+
+# Phrases Whisper frequently hallucinates on silence / fan noise when confidence is low.
+_SILENCE_HALLUCINATIONS = frozenset(
+    {
+        "you",
+        "thank you",
+        "thanks for watching",
+        "thank you for watching",
+        "please subscribe",
+        "subscribe",
+        "bye",
+        "bye-bye",
+        "subtitles by the amara.org community",
+        "transcribed by https://otter.ai",
+        "...",
+    }
+)
+
+
+def _filter_whisper_segments(segments: Any) -> str:
+    """Join trustworthy Whisper segments while dropping silence/noise hallucinations.
+
+    Mock/test segments without ``no_speech_prob`` or ``avg_logprob`` attributes
+    default to ``0.0`` and are always preserved.
+    """
+    kept: list[str] = []
+    for seg in segments:
+        raw_text = str(getattr(seg, "text", "") or "").strip()
+        if not raw_text:
+            continue
+        no_speech_prob = float(getattr(seg, "no_speech_prob", 0.0) or 0.0)
+        avg_logprob = float(getattr(seg, "avg_logprob", 0.0) or 0.0)
+        normalized = raw_text.lower().strip(" .,!?;:-")
+
+        # Hard drop obvious non-speech / garble.
+        if no_speech_prob > 0.75:
+            logger.debug(
+                "Whisper dropped high no_speech_prob=%.2f text=%r",
+                no_speech_prob,
+                raw_text,
+            )
+            continue
+        if no_speech_prob > 0.60 and avg_logprob < -0.95:
+            logger.debug(
+                "Whisper dropped low-confidence silence segment nsp=%.2f lp=%.2f text=%r",
+                no_speech_prob,
+                avg_logprob,
+                raw_text,
+            )
+            continue
+        if avg_logprob < -1.35:
+            logger.debug(
+                "Whisper dropped garbled segment lp=%.2f text=%r",
+                avg_logprob,
+                raw_text,
+            )
+            continue
+        if normalized in _SILENCE_HALLUCINATIONS and (
+            no_speech_prob > 0.40 or avg_logprob < -0.80
+        ):
+            logger.debug(
+                "Whisper dropped silence hallucination nsp=%.2f lp=%.2f text=%r",
+                no_speech_prob,
+                avg_logprob,
+                raw_text,
+            )
+            continue
+        kept.append(raw_text)
+    return " ".join(kept).strip()
+
 
 class LocalSttError(RuntimeError):
     """Typed failure raised when local faster-whisper initialization or transcription fails."""
@@ -34,8 +110,51 @@ class LocalSttError(RuntimeError):
         self.code = code
 
 
+def _register_local_cuda_dlls() -> None:
+    """On Windows, expose bundled CUDA 12 DLLs (e.g. Ollama's) for CTranslate2 GPU STT."""
+    if os.name != "nt":
+        return
+    local_app = Path(os.environ.get("LOCALAPPDATA", ""))
+    candidates = [local_app / "Programs" / "Ollama" / "lib" / "ollama" / "cuda_v12"]
+    for cand in candidates:
+        if cand.is_dir() and (cand / "cublas64_12.dll").is_file():
+            s = str(cand)
+            if s not in os.environ.get("PATH", ""):
+                os.environ["PATH"] = s + os.pathsep + os.environ.get("PATH", "")
+            add_dll_dir = getattr(os, "add_dll_directory", None)
+            if add_dll_dir is not None:
+                try:
+                    add_dll_dir(s)
+                except OSError:
+                    pass
+            return
+
+
+def _try_whisper_load(
+    whisper_cls: Any,
+    model_name: str,
+    *,
+    device: str,
+    compute_type: str,
+    cpu_threads: int,
+) -> Any:
+    kwargs: dict[str, Any] = {
+        "device": device,
+        "compute_type": compute_type,
+        "num_workers": 1,
+    }
+    if device == "cpu":
+        kwargs["cpu_threads"] = cpu_threads
+    try:
+        # Prefer local cache first to avoid slow HuggingFace HEAD round-trips on startup.
+        return whisper_cls(model_name, local_files_only=True, **kwargs)
+    except Exception:  # noqa: BLE001
+        return whisper_cls(model_name, local_files_only=False, **kwargs)
+
+
 def _default_whisper_factory(model_name: str, device: str, compute_type: str) -> Any:
     try:
+        import ctranslate2  # type: ignore[import-not-found]
         from faster_whisper import WhisperModel  # type: ignore[import-not-found]
     except ImportError as exc:
         raise LocalSttError(
@@ -43,19 +162,64 @@ def _default_whisper_factory(model_name: str, device: str, compute_type: str) ->
             code="whisper_not_installed",
         ) from exc
 
-    try:
-        # Keep cpu_threads conservative on 8 GB / laptop CPUs to avoid starving Ollama/browser.
-        return WhisperModel(
-            model_name,
-            device=device or "cpu",
-            compute_type=compute_type or "int8",
-            cpu_threads=2,
-        )
-    except Exception as exc:  # noqa: BLE001
-        raise LocalSttError(
-            f"Failed to initialize faster-whisper ({model_name}): {exc}",
-            code="whisper_init_failed",
-        ) from exc
+    cpu_threads = min(4, max(2, (os.cpu_count() or 4) // 2))
+    req_dev = (device or "auto").strip().lower()
+    req_ct = (compute_type or "int8").strip().lower()
+
+    # Build ordered attempt list: GPU (when available & requested/auto) -> CPU int8 fallback.
+    attempts: list[tuple[str, str]] = []
+    if req_dev in {"auto", "cuda"}:
+        _register_local_cuda_dlls()
+        has_cuda = False
+        try:
+            has_cuda = int(ctranslate2.get_cuda_device_count()) > 0
+        except Exception:  # noqa: BLE001
+            has_cuda = False
+        if has_cuda:
+            if req_dev == "cuda" and req_ct not in {"auto", ""}:
+                attempts.append(("cuda", req_ct))
+            attempts.extend([("cuda", "int8_float16"), ("cuda", "float16")])
+    attempts.append(("cpu", req_ct if req_dev == "cpu" and req_ct else "int8"))
+
+    # Deduplicate while preserving priority order.
+    seen_pairs: set[tuple[str, str]] = set()
+    ordered: list[tuple[str, str]] = []
+    for pair in attempts:
+        if pair not in seen_pairs:
+            seen_pairs.add(pair)
+            ordered.append(pair)
+
+    last_exc: Exception | None = None
+    for dev, ct in ordered:
+        try:
+            model = _try_whisper_load(
+                WhisperModel,
+                model_name,
+                device=dev,
+                compute_type=ct,
+                cpu_threads=cpu_threads,
+            )
+            logger.info(
+                "WhisperModel loaded model=%s device=%s compute_type=%s",
+                model_name,
+                dev,
+                ct,
+            )
+            return model
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            logger.warning(
+                "WhisperModel load attempt failed model=%s device=%s compute_type=%s err=%s",
+                model_name,
+                dev,
+                ct,
+                exc,
+            )
+
+    raise LocalSttError(
+        f"Failed to initialize faster-whisper ({model_name}): {last_exc}",
+        code="whisper_init_failed",
+    ) from last_exc
 
 
 def _decode_to_16k_mono_float32(file_path: str) -> Any:
@@ -125,8 +289,8 @@ class LocalWhisperSttEngine:
 
     def _ensure_loaded(self, settings: Settings) -> Any:
         key = (
-            (settings.whisper_model or "tiny.en").strip(),
-            (settings.whisper_device or "cpu").strip(),
+            (settings.whisper_model or "base.en").strip(),
+            (settings.whisper_device or "auto").strip(),
             (settings.whisper_compute_type or "int8").strip(),
         )
         if self._model is not None and self._loaded_key == key:
@@ -201,11 +365,21 @@ class LocalWhisperSttEngine:
                 lang_arg = "en" if str(cfg.whisper_model or "").endswith(".en") else None
                 segments, info = model.transcribe(
                     audio_input,
-                    beam_size=1,
+                    beam_size=2,
+                    best_of=1,
+                    temperature=0.0,
+                    condition_on_previous_text=False,
+                    without_timestamps=True,
+                    no_speech_threshold=0.6,
+                    initial_prompt=DEFAULT_WHISPER_INITIAL_PROMPT,
                     vad_filter=True,
+                    vad_parameters={
+                        "min_silence_duration_ms": 400,
+                        "speech_pad_ms": 250,
+                    },
                     language=lang_arg,
                 )
-                text = " ".join(str(seg.text or "").strip() for seg in segments).strip()
+                text = _filter_whisper_segments(segments)
             return {
                 "text": text,
                 "language_code": str(getattr(info, "language", None) or "en"),

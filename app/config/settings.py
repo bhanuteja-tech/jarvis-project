@@ -79,8 +79,8 @@ class Settings(BaseSettings):
 
     # --- STT configuration (free local faster-whisper -> optional ElevenLabs) -
     stt_provider: str = "faster_whisper"
-    whisper_model: str = "tiny.en"
-    whisper_device: str = "cpu"
+    whisper_model: str = "base.en"
+    whisper_device: str = "auto"
     whisper_compute_type: str = "int8"
     elevenlabs_stt_fallback_enabled: bool = True
 
@@ -222,7 +222,7 @@ class Settings(BaseSettings):
     #: Google Gemini — native generativelanguage API.
     gemini_api_key: SecretStr = SecretStr("")
     gemini_base_url: str = "https://generativelanguage.googleapis.com"
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-3.1-flash-lite"
 
     #: Anthropic Claude — native Messages API.
     anthropic_api_key: SecretStr = SecretStr("")

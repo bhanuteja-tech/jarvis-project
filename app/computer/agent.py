@@ -608,10 +608,26 @@ class LLMComputerAgent:
                     if harness_result.get("text") is not None
                     else validation.arguments.get("message") or ""
                 )
+                repeat_count = max(
+                    1,
+                    min(
+                        50,
+                        int(
+                            harness_result.get("repeat_count")
+                            or validation.arguments.get("repeat_count")
+                            or 1
+                        ),
+                    ),
+                )
                 platform = str(validation.arguments.get("platform") or "whatsapp").strip().lower()
                 confirm_prompt = str(
                     harness_result.get("message")
-                    or f"Ready to send '{msg_body}' to {recipient} via {platform}. Should I send it?"
+                    or (
+                        f"Ready to send '{msg_body}' {repeat_count} times to {recipient} "
+                        f"via {platform}. Should I send it?"
+                        if repeat_count > 1
+                        else f"Ready to send '{msg_body}' to {recipient} via {platform}. Should I send it?"
+                    )
                 )
                 send_args = {
                     "recipient": recipient,
@@ -619,6 +635,8 @@ class LLMComputerAgent:
                     "platform": platform,
                     "contact_verified": bool(harness_result.get("contact_verified")),
                 }
+                if repeat_count > 1:
+                    send_args["repeat_count"] = repeat_count
                 yield _make_agent_event(
                     "step_done",
                     step_id=step_id,
@@ -657,6 +675,7 @@ class LLMComputerAgent:
                     "app": platform,
                     "recipient": recipient,
                     "message": msg_body,
+                    "repeat_count": repeat_count,
                     "tool": "send_message",
                     "arguments": send_args,
                     "prompt": confirm_prompt,
@@ -850,6 +869,7 @@ class LLMComputerAgent:
                             "timeout",
                             "invalid_file_type",
                             "vscode_not_found",
+                            "window_not_found",
                             "whatsapp_window_missing",
                             "whatsapp_not_opened",
                             "contact_not_found",
@@ -937,6 +957,448 @@ class LLMComputerAgent:
             else:
                 last_error_context = None
 
+    @staticmethod
+    def _extract_repeat_count(text: str) -> tuple[str, int]:
+        """Extract trailing/inline repeat directive (e.g. 'for 20 times', 'twice').
+
+        Returns ``(cleaned_text, repeat_count)`` with ``repeat_count`` clamped to ``1..50``.
+        """
+        repeat = 1
+        out = text.strip()
+        m_num = re.search(r"\b(?:for\s+)?(\d{1,3})\s+times?\b", out, re.IGNORECASE)
+        if m_num:
+            repeat = max(1, min(50, int(m_num.group(1))))
+            out = (out[: m_num.start()] + " " + out[m_num.end() :]).strip()
+        else:
+            m_word = re.search(r"\b(twice|thrice)\b", out, re.IGNORECASE)
+            if m_word:
+                repeat = 2 if m_word.group(1).lower() == "twice" else 3
+                out = (out[: m_word.start()] + " " + out[m_word.end() :]).strip()
+        out = re.sub(r"\s{2,}", " ", out).strip(" ,.;:")
+        return out, repeat
+
+    @classmethod
+    def _parse_whatsapp_send_intent(cls, raw_text: str) -> dict[str, Any] | None:
+        """Deterministically parse natural messaging commands with full multi-word names.
+
+        Handles wake prefixes ("Hi Jarvis."), optional "open WhatsApp and",
+        repeat directives ("for 20 times" / "twice"), and preserves the full
+        multi-word contact name so local LLMs never truncate it to the first word.
+        """
+        s = raw_text.strip().rstrip(".!?")
+        # Strip optional wake prefix like "Hi Jarvis. ", "Hey Jarvis, ", "Jarvis, "
+        s = re.sub(
+            r"^(?:(?:hi|hey|hello|ok|okay)\s+)?jarvis[\s,.!:;-]+",
+            "",
+            s,
+            flags=re.IGNORECASE,
+        ).strip()
+        if not s:
+            return None
+
+        # Only treat non-WhatsApp apps conservatively (never hijack email/slack/teams commands).
+        low = s.lower()
+        if any(x in low for x in ("send email", "send an email", "via email", "on slack", "on teams")):
+            return None
+
+        # Pattern 1: "open (my) whatsapp and search (for) <name> and send (him/her) <msg>"
+        m_search = re.search(
+            r"(?:open|launch)\s+(?:my\s+)?whatsapp\b.*?\b(?:search|find|look\s+up)\s+"
+            r"(?:for\s+)?([a-zA-Z0-9_.\s-]+?)\s+(?:and|,|then)\s+"
+            r"(?:send|type|message|say)\s+(?:(?:him|her|them)\s+)?"
+            r"(?:a\s+message\s+(?:saying\s+)?)?(.+)$",
+            s,
+            re.IGNORECASE,
+        )
+        if m_search:
+            rec = m_search.group(1).strip()
+            msg_raw = re.sub(
+                r"\s+to\s+(?:him|her|them)\b.*$", "", m_search.group(2).strip(), flags=re.IGNORECASE
+            ).strip("'\" ")
+            msg, rep = cls._extract_repeat_count(msg_raw)
+            if rec and msg:
+                return {"recipient": rec, "message": msg, "repeat_count": rep}
+
+        # Strip optional leading "open (my) whatsapp and/then/,"
+        body = re.sub(
+            r"^(?:open|launch)\s+(?:my\s+)?whatsapp\s+(?:and\s+then|,\s*then|and|,|then)\s+",
+            "",
+            s,
+            flags=re.IGNORECASE,
+        ).strip()
+        # Strip optional trailing "on whatsapp" / "in whatsapp" / "via whatsapp"
+        body = re.sub(r"\s+(?:on|in|via)\s+whatsapp\b", "", body, flags=re.IGNORECASE).strip()
+
+        # Pattern 2: "send (a) (whatsapp) message to <multi-word name> saying <msg>"
+        m_saying = re.match(
+            r"^send\s+(?:a\s+)?(?:(?:whatsapp|sms|text)\s+)?message\s+to\s+"
+            r"([a-zA-Z0-9_.\s-]+?)\s+(?:saying|that|with|:)\s+(.+)$",
+            body,
+            re.IGNORECASE,
+        )
+        if m_saying:
+            rec = m_saying.group(1).strip()
+            msg, rep = cls._extract_repeat_count(m_saying.group(2).strip().strip("'\""))
+            if rec and msg:
+                return {"recipient": rec, "message": msg, "repeat_count": rep}
+
+        # Pattern 3: "send <msg> [for N times] to <multi-word name> [for N times]"
+        m_send = re.match(
+            r"^send\s+(?:a\s+(?:message\s+)?)?(.+?)\s+to\s+([a-zA-Z0-9_.\s-]+?)$",
+            body,
+            re.IGNORECASE,
+        )
+        if m_send:
+            raw_msg = m_send.group(1).strip().strip("'\"")
+            raw_rec = m_send.group(2).strip().strip("'\"")
+            msg, rep_msg = cls._extract_repeat_count(raw_msg)
+            rec, rep_rec = cls._extract_repeat_count(raw_rec)
+            # Clean trailing "on" / "in" / "via" if present
+            rec = re.sub(r"\s+(?:on|in|via)$", "", rec, flags=re.IGNORECASE).strip()
+            rep = rep_msg if rep_msg > 1 else rep_rec
+            if rec and msg and msg.lower() not in {
+                "message",
+                "a message",
+                "the message",
+                "whatsapp message",
+                "text",
+                "a text",
+                "email",
+                "an email",
+                "it",
+                "that",
+                "this",
+            }:
+                return {"recipient": rec, "message": msg, "repeat_count": rep}
+        return None
+
+    def _resolve_open_file_intent(self, clean_goal: str) -> dict[str, Any] | None:
+        """Resolve 'open <file> [in <folder> folder]' using explicit folder or last folder context."""
+        from pathlib import Path
+
+        g = clean_goal.strip().rstrip(".!?").lower()
+        if not g.startswith(("open ", "launch ", "show ")):
+            return None
+        # Skip clear non-file commands (apps, websites, folders, messages, channels).
+        skip_terms = (
+            "whatsapp",
+            "youtube",
+            "github",
+            "chrome",
+            "edge",
+            "browser",
+            "vs code",
+            "vscode",
+            "visual studio",
+            "file explorer",
+            "explorer",
+            "notepad",
+            "calculator",
+            "terminal",
+            "powershell",
+            "settings",
+            " and ",
+        )
+        if any(t in g for t in skip_terms):
+            return None
+
+        known_folders = {
+            "desktop": Path.home() / "Desktop",
+            "downloads": Path.home() / "Downloads",
+            "download": Path.home() / "Downloads",
+            "documents": Path.home() / "Documents",
+            "document": Path.home() / "Documents",
+            "music": Path.home() / "Music",
+            "pictures": Path.home() / "Pictures",
+            "picture": Path.home() / "Pictures",
+            "videos": Path.home() / "Videos",
+            "video": Path.home() / "Videos",
+        }
+
+        explicit_folder_name: str | None = None
+        query = ""
+        is_explicit_file = False
+
+        m_in = re.match(
+            r"^(?:open|launch|show)\s+(?:the\s+|my\s+)?(?:file\s+)?(.+?)\s+"
+            r"(?:in|from)\s+(?:the\s+|my\s+)?([a-zA-Z]+)(?:\s+(?:folder|directory))?$",
+            clean_goal.strip().rstrip(".!?"),
+            re.IGNORECASE,
+        )
+        if m_in:
+            query = m_in.group(1).strip().strip("'\"")
+            cand_folder = m_in.group(2).strip().lower()
+            if cand_folder in known_folders:
+                explicit_folder_name = cand_folder
+                is_explicit_file = True
+        if not explicit_folder_name:
+            m_plain = re.match(
+                r"^(?:open|launch|show)\s+(?:the\s+|my\s+)?(file\s+)?(.+?)$",
+                clean_goal.strip().rstrip(".!?"),
+                re.IGNORECASE,
+            )
+            if not m_plain:
+                return None
+            is_explicit_file = bool(m_plain.group(1))
+            query = m_plain.group(2).strip().strip("'\"")
+            if query.lower().endswith((" folder", " directory")):
+                return None
+            if query.lower() in known_folders:
+                return None
+
+        if not query or len(query) < 2:
+            return None
+
+        def _norm_tokens(s: str) -> list[str]:
+            return [tok for tok in re.split(r"[^a-z0-9]+", s.lower()) if tok]
+
+        q_tokens = _norm_tokens(query)
+        q_joined = "".join(q_tokens)
+        if not q_tokens:
+            return None
+
+        # Search order: explicit folder -> remembered last_opened_folder / current_directory -> common dirs
+        search_dirs: list[Path] = []
+        if explicit_folder_name:
+            search_dirs.append(known_folders[explicit_folder_name])
+        else:
+            for ctx_dir in (
+                self.typed_context.last_opened_folder,
+                self.state.current_directory,
+            ):
+                if not ctx_dir:
+                    continue
+                low_ctx = str(ctx_dir).strip().lower()
+                if low_ctx in known_folders:
+                    p = known_folders[low_ctx]
+                else:
+                    p = Path(str(ctx_dir))
+                if p.is_dir() and p not in search_dirs:
+                    search_dirs.append(p)
+            for fallback_name in ("desktop", "downloads", "documents", "music"):
+                fp = known_folders[fallback_name]
+                if fp.is_dir() and fp not in search_dirs:
+                    search_dirs.append(fp)
+
+        # Score files across search_dirs (giving a context priority boost to the first dir).
+        matches: list[tuple[int, int, Path]] = []
+        for idx, folder in enumerate(search_dirs):
+            if not folder.is_dir():
+                continue
+            try:
+                entries = list(folder.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                if not entry.is_file():
+                    continue
+                stem_tokens = _norm_tokens(entry.stem)
+                name_tokens = _norm_tokens(entry.name)
+                stem_joined = "".join(stem_tokens)
+                name_joined = "".join(name_tokens)
+                if stem_joined == q_joined or name_joined == q_joined:
+                    score = 100
+                elif all(t in name_tokens for t in q_tokens):
+                    score = 80
+                elif q_joined in stem_joined or q_joined in name_joined:
+                    score = 65
+                else:
+                    continue
+                # Prefer remembered / explicit folder strongly (idx == 0).
+                matches.append((score, -idx, entry))
+
+        if not matches:
+            if explicit_folder_name or is_explicit_file:
+                where = (
+                    explicit_folder_name.title()
+                    if explicit_folder_name
+                    else (search_dirs[0].name if search_dirs else "your folders")
+                )
+                return {
+                    "decision": "complete",
+                    "thought": f"No file matching '{query}' found in {where}.",
+                    "response": f"I couldn't find a file matching '{query}' in {where}.",
+                }
+            return None
+
+        matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        top_score, top_neg_idx, best = matches[0]
+        tied = [m[2] for m in matches if m[0] == top_score and m[1] == top_neg_idx]
+        if len(tied) > 1:
+            names = ", ".join(p.name for p in tied[:4])
+            return {
+                "decision": "ask_user",
+                "thought": "Multiple files matched with equal confidence.",
+                "question": f"I found multiple matching files: {names}. Which one should I open?",
+            }
+
+        return {
+            "decision": "tool_call",
+            "thought": f"Opening '{best.name}' from {best.parent.name}.",
+            "tool": "open_file",
+            "arguments": {"path": str(best)},
+        }
+
+    def _close_browser_tab(self, identifier: str = "") -> dict[str, Any]:
+        """Safely close a specific browser tab (e.g. 'youtube') without closing Jarvis."""
+        from app.desktop.input_controller import default_input_controller
+        from app.desktop.window_controller import default_window_controller
+
+        ident = identifier.strip().lower()
+        target_label = ident.title() if ident else "active"
+
+        # 1. Close matching Playwright/managed browser page if tracked
+        try:
+            b_mgr = getattr(self.harness, "browser_manager", None)
+            if b_mgr is not None and hasattr(b_mgr, "active_session") and b_mgr.active_session:
+                sess = b_mgr.active_session
+                if ident and hasattr(sess, "pages"):
+                    for pid, pinfo in list(getattr(sess, "pages", {}).items()):
+                        purl = str(getattr(pinfo, "url", "") or "").lower()
+                        ptitle = str(getattr(pinfo, "title", "") or "").lower()
+                        if ident in purl or ident in ptitle:
+                            sess.close_page(pid)
+                            if ident in (self.state.current_url or "").lower():
+                                self.state.current_url = ""
+                                self.state.active_page_url = ""
+                            return {
+                                "success": True,
+                                "action": "browser_close_tab",
+                                "identifier": ident,
+                                "message": f"Closed the {target_label} tab.",
+                            }
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Managed browser page close skipped: %s", exc)
+
+        # 2. If a browser window itself has the matching title (and is NOT Jarvis), close that tab
+        wins = default_window_controller.list_windows()
+        browser_keys = ("chrome", "edge", "comet", "brave", "firefox", "opera")
+        browser_wins = [
+            w for w in wins if any(bk in str(w.get("title") or "").lower() for bk in browser_keys)
+        ]
+
+        if ident:
+            for w in browser_wins:
+                t = str(w.get("title") or "").lower()
+                if ident in t and (ident == "jarvis" or "jarvis" not in t):
+                    default_window_controller.bring_to_front(int(w["hwnd"]))
+                    time.sleep(0.15)
+                    default_input_controller.hotkey(["ctrl", "w"])
+                    if ident in (self.state.current_url or "").lower():
+                        self.state.current_url = ""
+                        self.state.active_page_url = ""
+                    if ident in (self.state.active_window_title or "").lower():
+                        self.state.active_window_title = ""
+                    return {
+                        "success": True,
+                        "action": "browser_close_tab",
+                        "identifier": ident,
+                        "message": f"Closed the {target_label} tab.",
+                    }
+
+            # 3. Search browser tab strips via Windows UIA so background tabs (e.g. YouTube)
+            #    can be closed cleanly WITHOUT ever closing the active Jarvis dashboard tab!
+            try:
+                import uiautomation as auto  # type: ignore[import-untyped]
+
+                with auto.UIAutomationInitializerInThread():
+                    for w in browser_wins:
+                        hwnd = int(w["hwnd"])
+                        ctrl = auto.ControlFromHandle(hwnd)
+                        if ctrl is None:
+                            continue
+
+                        def _find_tab(node: Any, depth: int = 0) -> Any | None:
+                            if depth > 14:
+                                return None
+                            try:
+                                if node.ControlTypeName == "TabItemControl":
+                                    nm = str(node.Name or "").lower()
+                                    if ident in nm and "jarvis" not in nm:
+                                        return node
+                                for ch in node.GetChildren():
+                                    hit = _find_tab(ch, depth + 1)
+                                    if hit is not None:
+                                        return hit
+                            except Exception:  # noqa: BLE001
+                                return None
+                            return None
+
+                        tab = _find_tab(ctrl)
+                        if tab is not None:
+                            default_window_controller.bring_to_front(hwnd)
+                            time.sleep(0.12)
+                            # Prefer the tab's own Close button if exposed; else select + Ctrl+W.
+                            close_btn = None
+                            try:
+                                for ch in tab.GetChildren():
+                                    if (
+                                        ch.ControlTypeName == "ButtonControl"
+                                        and "close" in str(ch.Name or "").lower()
+                                    ):
+                                        close_btn = ch
+                                        break
+                            except Exception:  # noqa: BLE001
+                                close_btn = None
+
+                            if close_btn is not None:
+                                r = close_btn.BoundingRectangle
+                                default_input_controller.mouse_click(
+                                    int((r.left + r.right) / 2),
+                                    int((r.top + r.bottom) / 2),
+                                    button="left",
+                                )
+                            else:
+                                r = tab.BoundingRectangle
+                                default_input_controller.mouse_click(
+                                    int((r.left + r.right) / 2),
+                                    int((r.top + r.bottom) / 2),
+                                    button="left",
+                                )
+                                time.sleep(0.12)
+                                default_input_controller.hotkey(["ctrl", "w"])
+
+                            if ident in (self.state.current_url or "").lower():
+                                self.state.current_url = ""
+                                self.state.active_page_url = ""
+                            return {
+                                "success": True,
+                                "action": "browser_close_tab",
+                                "identifier": ident,
+                                "message": f"Closed the {target_label} tab.",
+                            }
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("UIA tab close skipped: %s", exc)
+
+            return {
+                "success": False,
+                "action": "browser_close_tab",
+                "error": "not_found",
+                "identifier": ident,
+                "message": f"I couldn't find an open {target_label} tab to close.",
+            }
+
+        # No specific tab name -> refuse to close the Jarvis dashboard tab by accident!
+        active = default_window_controller.get_active_window()
+        if active and "jarvis" in str(active.get("title") or "").lower():
+            return {
+                "success": False,
+                "action": "browser_close_tab",
+                "error": "unsafe_target",
+                "message": (
+                    "The Jarvis tab is currently active, so I didn't close it. "
+                    "Tell me which tab to close, like 'close YouTube'."
+                ),
+            }
+        default_input_controller.hotkey(["ctrl", "w"])
+        self.state.current_url = ""
+        self.state.active_page_url = ""
+        return {
+            "success": True,
+            "action": "browser_close_tab",
+            "message": "Closed the active browser tab.",
+        }
+
     def _system0_deterministic_decision(
         self,
         user_goal: str,
@@ -980,6 +1442,91 @@ class LLMComputerAgent:
                 "decision": "complete",
                 "thought": "User requested to stop.",
                 "response": "Stopped.",
+            }
+
+        # 1b. Direct conversational replies (<1ms, no LLM needed on 8 GB laptops)
+        g_plain = re.sub(r"[^\w\s]", "", g).strip()
+        if g_plain in {
+            "hi", "hi jarvis", "hii", "hii jarvis", "hai", "hai jarvis",
+            "hello", "hello jarvis", "hey", "hey jarvis", "yo", "yo jarvis",
+            "namaste", "namaste jarvis",
+            "good morning", "good morning jarvis",
+            "good afternoon", "good afternoon jarvis",
+            "good evening", "good evening jarvis",
+        }:
+            return {
+                "decision": "complete",
+                "thought": "Responding directly to greeting.",
+                "response": "Hi! I'm Jarvis and I'm listening. What would you like me to do?",
+            }
+
+        if g_plain in {
+            "are you there", "jarvis are you there",
+            "can you hear me", "jarvis can you hear me",
+            "testing", "test", "mic test", "hello testing",
+        }:
+            return {
+                "decision": "complete",
+                "thought": "Confirming voice connection.",
+                "response": "Yes, I can hear you clearly. Go ahead!",
+            }
+
+        if g_plain in {
+            "how are you", "how are you jarvis", "how are you doing",
+            "whats up", "what is up", "whats up jarvis", "how is it going",
+        }:
+            return {
+                "decision": "complete",
+                "thought": "Responding directly to casual check-in.",
+                "response": "Doing great and ready to help! What do you need?",
+            }
+
+        if g_plain in {
+            "who are you", "what is your name", "whats your name", "introduce yourself",
+        }:
+            return {
+                "decision": "complete",
+                "thought": "Introducing Jarvis.",
+                "response": (
+                    "I'm Jarvis, your voice-enabled computer assistant. I can open apps, "
+                    "browse the web, check files, and answer quick questions."
+                ),
+            }
+
+        if g_plain in {
+            "thanks", "thank you", "thanks jarvis", "thank you jarvis",
+            "awesome thanks", "nice thanks", "great thanks",
+        }:
+            return {
+                "decision": "complete",
+                "thought": "Responding to thanks.",
+                "response": "You're welcome! Let me know if you need anything else.",
+            }
+
+        if g_plain in {
+            "what time is it", "whats the time", "what is the time",
+            "tell me the time", "current time", "time please",
+        }:
+            from datetime import datetime
+
+            now_str = datetime.now().strftime("%I:%M %p").lstrip("0")
+            return {
+                "decision": "complete",
+                "thought": "Reporting current local time.",
+                "response": f"It's {now_str}.",
+            }
+
+        if g_plain in {
+            "what date is it", "what is the date", "whats the date",
+            "what day is it", "todays date", "today date", "what is today",
+        }:
+            from datetime import datetime
+
+            date_str = datetime.now().strftime("%A, %B %d, %Y")
+            return {
+                "decision": "complete",
+                "thought": "Reporting current local date.",
+                "response": f"Today is {date_str}.",
             }
 
         # 2. Browser opening & switching
@@ -1246,6 +1793,20 @@ class LLMComputerAgent:
                 "arguments": {},
             }
 
+        m_close_site = re.match(
+            r"^close\s+(?:the\s+|my\s+)?(youtube|github|google|linkedin|twitter|x|netflix|spotify|gmail|reddit|tab)(?:\s+(?:tab|window|page))?$",
+            g,
+        )
+        if m_close_site:
+            site = m_close_site.group(1).strip()
+            ident = "" if site == "tab" else site
+            return {
+                "decision": "tool_call",
+                "thought": f"Closing {site.title()} tab." if ident else "Closing active browser tab.",
+                "tool": "browser_close_tab",
+                "arguments": {"identifier": ident} if ident else {},
+            }
+
         # 5. Desktop Applications
         if g in {"open file explorer", "file explorer", "launch file explorer", "open explorer"}:
             return {
@@ -1271,51 +1832,41 @@ class LLMComputerAgent:
                 "arguments": {"application": "WhatsApp"},
             }
 
-        # Natural WhatsApp messaging (general for ANY contact & ANY message):
+        # Natural WhatsApp messaging (general for ANY multi-word contact, ANY message,
+        # optional wake prefix like "Hi Jarvis.", and optional repeat count like "for 20 times"):
         # - "open my whatsapp and search for Lohith and send him hi"
         # - "open whatsapp and then send hi to Lohith"
+        # - "Hi Jarvis. Open WhatsApp and send Hi for 20 times to Gane."
+        # - "send hi to Machala Chetan Reddy"
         # - "send a whatsapp message to Alice saying good morning"
-        # - "send hi to Lohith on whatsapp"
         # Always stages via prepare_message so sending stays confirmation-gated!
-        m_wa_search_send = re.search(
-            r"(?:open|launch)\s+(?:my\s+)?whatsapp\b.*?\b(?:search|find|look\s+up)\s+(?:for\s+)?([a-zA-Z0-9_.\s-]+?)\s+(?:and|,|then)\s+(?:send|type|message|say)\s+(?:(?:him|her|them)\s+)?(?:a\s+message\s+(?:saying\s+)?)?(.+)$",
-            clean_goal,
-            re.IGNORECASE,
-        )
-        if m_wa_search_send:
-            wa_rec = m_wa_search_send.group(1).strip()
-            wa_msg = re.sub(r"\s+to\s+(?:him|her|them)\b.*$", "", m_wa_search_send.group(2).strip(), flags=re.IGNORECASE).strip("'\" ")
-            if wa_rec and wa_msg:
-                return {
-                    "decision": "tool_call",
-                    "thought": f"Opening WhatsApp, searching for {wa_rec}, and staging '{wa_msg}' for confirmation.",
-                    "tool": "prepare_message",
-                    "arguments": {
-                        "recipient": wa_rec,
-                        "message": wa_msg,
-                        "platform": "whatsapp",
-                    },
-                }
-
-        m_wa_open_send = re.search(
-            r"(?:open|launch)\s+(?:my\s+)?whatsapp\s+(?:and\s+then|,\s*then|and|,|then)\s+send\s+(?:a\s+(?:message\s+)?)?(.+?)\s+to\s+([a-zA-Z0-9_.\s-]+?)(?:\s+on\s+whatsapp)?$",
-            clean_goal,
-            re.IGNORECASE,
-        )
-        if m_wa_open_send:
-            wa_msg = m_wa_open_send.group(1).strip().strip("'\"")
-            wa_rec = m_wa_open_send.group(2).strip()
-            if wa_rec and wa_msg and wa_msg.lower() not in {"message", "a message", "text"}:
-                return {
-                    "decision": "tool_call",
-                    "thought": f"Opening WhatsApp, searching for {wa_rec}, and staging '{wa_msg}' for confirmation.",
-                    "tool": "prepare_message",
-                    "arguments": {
-                        "recipient": wa_rec,
-                        "message": wa_msg,
-                        "platform": "whatsapp",
-                    },
-                }
+        wa_parsed = self._parse_whatsapp_send_intent(clean_goal)
+        if wa_parsed is not None:
+            wa_rec = wa_parsed["recipient"]
+            wa_msg = wa_parsed["message"]
+            wa_repeat = int(wa_parsed["repeat_count"])
+            args: dict[str, Any] = {
+                "recipient": wa_rec,
+                "message": wa_msg,
+                "platform": "whatsapp",
+            }
+            if wa_repeat > 1:
+                args["repeat_count"] = wa_repeat
+                thought = (
+                    f"Opening WhatsApp, searching for {wa_rec}, and staging "
+                    f"'{wa_msg}' ({wa_repeat} times) for confirmation."
+                )
+            else:
+                thought = (
+                    f"Opening WhatsApp, searching for {wa_rec}, and staging "
+                    f"'{wa_msg}' for confirmation."
+                )
+            return {
+                "decision": "tool_call",
+                "thought": thought,
+                "tool": "prepare_message",
+                "arguments": args,
+            }
 
         m_open_vsc = re.match(
             r"^open\s+(.+?)\s+in\s+(?:vs\s*code|visual\s+studio\s+code)$",
@@ -1648,7 +2199,10 @@ class LLMComputerAgent:
             g,
         )
         if m_snap:
-            win_q, pos = m_snap.group(1).strip(), m_snap.group(2).strip()
+            win_q = re.sub(
+                r"\s+(?:window|folder|directory|app)$", "", m_snap.group(1).strip()
+            ).strip()
+            pos = m_snap.group(2).strip()
             return {
                 "decision": "tool_call",
                 "thought": f"Snapping '{win_q}' to {pos}.",
@@ -1656,7 +2210,10 @@ class LLMComputerAgent:
                 "arguments": {"window": win_q, "position": pos},
             }
 
-        m_mm = re.match(r"(maximize|minimize|restore)\s+(?:the\s+)?(.+?)(?:\s+window)?$", g)
+        m_mm = re.match(
+            r"(maximize|minimize|restore)\s+(?:the\s+|my\s+)?(.+?)(?:\s+(?:window|folder|directory|app))?$",
+            g,
+        )
         if m_mm:
             pos, win_q = m_mm.group(1).strip(), m_mm.group(2).strip()
             return {
@@ -1673,6 +2230,11 @@ class LLMComputerAgent:
                 "tool": "lock_screen",
                 "arguments": {},
             }
+
+        # Context-aware file open ("open final resume in music folder" / "open final resume")
+        file_dec = self._resolve_open_file_intent(clean_goal)
+        if file_dec is not None:
+            return file_dec
 
         # Phase B fast accessibility-first UI inspection & control commands
         if g in {
@@ -2544,6 +3106,7 @@ class LLMComputerAgent:
             "list_windows",
             "move_resize_window",
             "snap_window",
+            "browser_close_tab",
             "create_folder",
             "create_text_file",
             "rename_path",
@@ -3117,14 +3680,17 @@ class LLMComputerAgent:
                 }
 
         m_msg = re.search(
-            r"send\s+(.+?)\s+to\s+([a-zA-Z0-9_.-]+)(?:\s+on\s+whatsapp|\s|$)",
+            r"send\s+(.+?)\s+to\s+([a-zA-Z0-9_.\s-]+?)(?:\s+(?:on|in|via)\s+whatsapp)?$",
             clean_goal,
             re.IGNORECASE,
         )
         if m_msg:
-            msg_text = m_msg.group(1).replace("'", "").replace('"', "").strip()
-            recipient = m_msg.group(2).strip()
-            if msg_text.lower() not in {
+            raw_msg = m_msg.group(1).replace("'", "").replace('"', "").strip()
+            raw_rec = m_msg.group(2).strip()
+            msg_text, rep_m = self._extract_repeat_count(raw_msg)
+            recipient, rep_r = self._extract_repeat_count(raw_rec)
+            repeat_count = rep_m if rep_m > 1 else rep_r
+            if recipient and msg_text.lower() not in {
                 "message",
                 "a message",
                 "the message",
@@ -3134,15 +3700,23 @@ class LLMComputerAgent:
                 "email",
                 "an email",
             }:
+                args: dict[str, Any] = {
+                    "recipient": recipient,
+                    "message": msg_text,
+                    "platform": "whatsapp",
+                }
+                if repeat_count > 1:
+                    args["repeat_count"] = repeat_count
                 return {
                     "decision": "tool_call",
-                    "thought": f"Preparing message '{msg_text}' for {recipient} on WhatsApp.",
+                    "thought": (
+                        f"Preparing message '{msg_text}' ({repeat_count} times) "
+                        f"for {recipient} on WhatsApp."
+                        if repeat_count > 1
+                        else f"Preparing message '{msg_text}' for {recipient} on WhatsApp."
+                    ),
                     "tool": "prepare_message",
-                    "arguments": {
-                        "recipient": recipient,
-                        "message": msg_text,
-                        "platform": "whatsapp",
-                    },
+                    "arguments": args,
                 }
 
         if "open vs code" in g or "open visual studio code" in g:
@@ -3295,6 +3869,10 @@ class LLMComputerAgent:
             path = arguments.get("path", "")
             return self.harness.open_file(path)
 
+        if tool_name == "browser_close_tab":
+            identifier = str(arguments.get("identifier") or "").strip().lower()
+            return self._close_browser_tab(identifier)
+
         if tool_name == "browser_navigate":
             url = arguments.get("url") or ""
             browser = arguments.get("browser")
@@ -3431,13 +4009,21 @@ class LLMComputerAgent:
             recipient = str(arguments.get("recipient", ""))
             message = str(arguments.get("message", ""))
             platform = str(arguments.get("platform", "whatsapp"))
-            return self.harness.send_message(recipient, message, platform=platform, confirmed=False)
+            repeat_count = max(1, min(50, int(arguments.get("repeat_count") or 1)))
+            kw: dict[str, Any] = {"platform": platform, "confirmed": False}
+            if repeat_count > 1:
+                kw["repeat_count"] = repeat_count
+            return self.harness.send_message(recipient, message, **kw)
 
         if tool_name == "send_message":
             recipient = str(arguments.get("recipient", ""))
             message = str(arguments.get("message", ""))
             platform = str(arguments.get("platform", "whatsapp"))
-            return self.harness.send_message(recipient, message, platform=platform, confirmed=True)
+            repeat_count = max(1, min(50, int(arguments.get("repeat_count") or 1)))
+            kw_send: dict[str, Any] = {"platform": platform, "confirmed": True}
+            if repeat_count > 1:
+                kw_send["repeat_count"] = repeat_count
+            return self.harness.send_message(recipient, message, **kw_send)
 
         if tool_name == "browser_click":
             target = arguments.get("target", "")

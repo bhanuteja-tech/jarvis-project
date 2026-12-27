@@ -76,6 +76,62 @@ def _build_redis_client(redis_url: str):
         return None
 
 
+def _start_dev_voice_and_orb_helpers(resolved: Settings) -> None:
+    """Warm up local Whisper/Kokoro and auto-launch the Windows floating orb in dev.
+
+    Strictly skipped in production, CI, and pytest so tests stay offline and fast.
+    """
+    import os
+    import socket
+    import subprocess
+    import sys
+    import threading
+
+    if resolved.environment != "development" or "PYTEST_CURRENT_TEST" in os.environ:
+        return
+
+    if os.environ.get("JARVIS_VOICE_WARMUP", "true").strip().lower() not in {"0", "false", "no"}:
+        def _warmup() -> None:
+            try:
+                from app.voice.stt import default_whisper_engine
+
+                default_whisper_engine._ensure_loaded(resolved)  # noqa: SLF001
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Whisper warmup skipped: %s", exc)
+            try:
+                from app.voice.tts import default_kokoro_engine
+
+                default_kokoro_engine._ensure_loaded(resolved)  # noqa: SLF001
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Kokoro warmup skipped: %s", exc)
+
+        threading.Thread(target=_warmup, name="jarvis-voice-warmup", daemon=True).start()
+
+    if (
+        sys.platform == "win32"
+        and os.environ.get("JARVIS_AUTOSTART_ORB", "true").strip().lower() not in {"0", "false", "no"}
+    ):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.settimeout(0.15)
+                if probe.connect_ex(("127.0.0.1", 47621)) == 0:
+                    return  # Floating orb already running
+        except OSError:
+            pass
+        try:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.Popen(
+                [sys.executable, "-m", "app.desktop.floating_orb"],
+                creationflags=creationflags,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+            logger.info("Auto-launched always-on-top Jarvis Floating Desktop Orb")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Floating orb auto-launch skipped: %s", exc)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     resolved = settings or get_settings()
     resolved.validate_production_safety()
@@ -91,6 +147,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         logger.info("application starting up env=%s", resolved.environment)
+        _start_dev_voice_and_orb_helpers(resolved)
         try:
             yield
         finally:

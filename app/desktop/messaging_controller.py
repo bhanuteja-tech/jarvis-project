@@ -207,10 +207,45 @@ class MessagingController:
         return best_ctrl, best_name
 
     def _uia_read_active_chat_header(self, doc: Any, doc_rect: Any) -> str:
-        """Read the visible contact name from the top bar of the right-hand chat pane."""
-        pane_left = doc_rect.left + max(360, int(doc_rect.width() * 0.30))
+        """Read the visible contact name from the top bar of the right-hand chat pane.
+
+        In WhatsApp WebView2, scrolled message bubbles (dates like ``18/12/2026``
+        and timestamps like ``7:14 pm``) sit underneath the translucent header bar
+        at deeper UIA depths and further right. Filter those out and rank by
+        (left-to-right position, shallowest depth) so the real contact header wins.
+        """
+        import re as _re
+
+        pane_left = doc_rect.left + max(300, int(doc_rect.width() * 0.22))
         header_bottom = doc_rect.top + 130
-        candidates: list[str] = []
+        _ignore_exact = {
+            "search",
+            "menu",
+            "video call",
+            "voice call",
+            "call",
+            "profile details",
+            "more options",
+            "click here for contact info",
+            "minimize",
+            "maximize",
+            "restore",
+            "close",
+            "delivered",
+            "read",
+            "sent",
+            "today",
+            "yesterday",
+            "online",
+            "typing...",
+            "recording audio...",
+        }
+        _date_or_time_re = _re.compile(
+            r"^(?:\d{1,2}[/\-\.]\d{1,2}[/\-\.]\d{2,4}|\d{1,2}:\d{2}(?:\s*(?:am|pm))?)$",
+            _re.IGNORECASE,
+        )
+        # (is_deep_bubble, left_x, depth, name)
+        scored: list[tuple[int, int, int, str]] = []
 
         def _walk(ctrl: Any, depth: int = 0) -> None:
             if depth > 18:
@@ -227,32 +262,34 @@ class MessagingController:
                     and ct in ("TextControl", "ButtonControl", "HeadingControl")
                 ):
                     name = str(ctrl.Name or "").strip()
-                    if name and name.lower() not in {
-                        "search",
-                        "menu",
-                        "video call",
-                        "voice call",
-                        "call",
-                        "profile details",
-                        "more options",
-                        "click here for contact info",
-                        "minimize",
-                        "maximize",
-                        "restore",
-                        "close",
-                    }:
-                        candidates.append(name)
+                    low = name.lower()
+                    if (
+                        name
+                        and low not in _ignore_exact
+                        and not _date_or_time_re.match(name)
+                        and not low.startswith("last seen ")
+                    ):
+                        # Real header sits near the left edge of the chat pane at shallow depth.
+                        is_right_overlay = 1 if (r.left > pane_left + 320 and depth >= 14) else 0
+                        scored.append((is_right_overlay, int(r.left), depth, name))
                 for child in ctrl.GetChildren():
                     _walk(child, depth + 1)
             except Exception:  # noqa: BLE001
                 return
 
         _walk(doc)
-        return " | ".join(candidates[:4])
+        if not scored:
+            return ""
+        scored.sort(key=lambda item: (item[0], item[2], item[1]))
+        deduped: list[str] = []
+        for _ov, _lx, _d, nm in scored:
+            if nm not in deduped:
+                deduped.append(nm)
+        return " | ".join(deduped[:4])
 
     def _uia_locate_composer(self, doc: Any, doc_rect: Any) -> Any | None:
         """Locate the message composer ``EditControl`` in the bottom right chat pane."""
-        pane_left = doc_rect.left + max(360, int(doc_rect.width() * 0.30))
+        pane_left = doc_rect.left + max(300, int(doc_rect.width() * 0.22))
         bottom_cutoff = doc_rect.top + int(doc_rect.height() * 0.65)
 
         def _walk(ctrl: Any, depth: int = 0) -> Any | None:
@@ -350,13 +387,31 @@ class MessagingController:
                     self.input.press_key("backspace")
                     return True, False, "", ""
 
-                # 3. Click the exact matching contact row
+                # 3. Briefly let WhatsApp's filtered list settle, re-locate row, and click
+                time.sleep(0.2)
+                fresh_ctrl, fresh_name = self._uia_find_chat_row(doc, doc_rect, recipient)
+                if fresh_ctrl is not None:
+                    matched_ctrl, matched_name = fresh_ctrl, fresh_name
                 self._click_rect_center(matched_ctrl.BoundingRectangle)
-                time.sleep(0.45)
 
-                # 4. Read and verify the opened right-panel chat header
-                header = self._uia_read_active_chat_header(doc, doc_rect)
-                verified = _recipient_matches_label(recipient, header)
+                # 4. Poll chat header up to 1.8s (re-click once if focus swallowed click)
+                header = ""
+                verified = False
+                reclicked = False
+                verify_start = time.monotonic()
+                verify_deadline = verify_start + 1.8
+                while time.monotonic() < verify_deadline:
+                    time.sleep(0.2)
+                    header = self._uia_read_active_chat_header(doc, doc_rect)
+                    if _recipient_matches_label(recipient, header):
+                        verified = True
+                        break
+                    if not reclicked and (time.monotonic() - verify_start) >= 0.75:
+                        reclicked = True
+                        retry_ctrl, retry_name = self._uia_find_chat_row(doc, doc_rect, recipient)
+                        if retry_ctrl is not None:
+                            matched_ctrl, matched_name = retry_ctrl, retry_name
+                        self._click_rect_center(matched_ctrl.BoundingRectangle)
                 return True, verified, matched_name, header
         except Exception as exc:  # noqa: BLE001
             logger.warning("UIA WhatsApp contact selection failed: %s", exc)
@@ -367,11 +422,13 @@ class MessagingController:
         recipient: str,
         message_text: str,
         app_name: str = "whatsapp",
+        repeat_count: int = 1,
     ) -> dict[str, Any]:
         """Open/focus WhatsApp, select the EXACT matching contact, and stage confirmation."""
         clean_recipient = recipient.strip()
         clean_text = message_text.strip()
         canon_app = (app_name or "whatsapp").strip().lower() or "whatsapp"
+        safe_repeat = max(1, min(50, int(repeat_count or 1)))
         if not clean_recipient:
             return {
                 "success": False,
@@ -459,6 +516,7 @@ class MessagingController:
             "app": canon_app,
             "recipient": clean_recipient,
             "message": clean_text,
+            "repeat_count": safe_repeat,
             "window_id": win["window_id"],
             "contact_searched": searched_contact,
             "contact_verified": contact_verified,
@@ -483,8 +541,10 @@ class MessagingController:
                 f"Searched {canon_app.title()} for {clean_recipient} "
                 "(chat header unverified — please check the open chat)"
             )
+        times_note = f" ({safe_repeat} times)" if safe_repeat > 1 else ""
         confirm_text = (
-            f"{status_note} and prepared message: '{preview_msg}'. Do you want me to send it?"
+            f"{status_note} and prepared message: '{preview_msg}'{times_note}. "
+            "Do you want me to send it?"
         )
         return {
             "success": True,
@@ -497,6 +557,7 @@ class MessagingController:
             "message": confirm_text,
             "recipient": clean_recipient,
             "text": clean_text,
+            "repeat_count": safe_repeat,
         }
 
     def execute_confirmed_send(self) -> dict[str, Any]:
@@ -513,6 +574,7 @@ class MessagingController:
         canon_app = str(pending.get("app") or "whatsapp").strip().lower()
         recipient = str(pending.get("recipient") or "").strip()
         msg_text = str(pending.get("message") or "")
+        repeat_count = max(1, min(50, int(pending.get("repeat_count") or 1)))
 
         win = self.window_controller.find_window(canon_app, app_canonical=canon_app)
         if not win:
@@ -563,36 +625,60 @@ class MessagingController:
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Composer focus skipped: %s", exc)
 
-        type_res = self.input.type_text(msg_text)
-        if not type_res.get("success"):
-            self.state.pending_confirmation = None
-            return {
-                "success": False,
-                "action": "send_message",
-                "error": "type_failed",
-                "message": f"Failed to type message for {recipient}: {type_res.get('message', '')}",
-            }
-        time.sleep(0.1)
-        enter_res = self.input.press_key("enter")
-        if not enter_res.get("success"):
-            self.state.pending_confirmation = None
-            return {
-                "success": False,
-                "action": "send_message",
-                "error": "send_key_failed",
-                "message": f"Typed message for {recipient} but could not press Enter.",
-            }
+        sent_count = 0
+        for idx in range(repeat_count):
+            type_res = self.input.type_text(msg_text)
+            if not type_res.get("success"):
+                self.state.pending_confirmation = None
+                return {
+                    "success": False,
+                    "action": "send_message",
+                    "error": "type_failed",
+                    "sent_count": sent_count,
+                    "message": (
+                        f"Failed to type message {idx + 1}/{repeat_count} for {recipient}: "
+                        f"{type_res.get('message', '')}"
+                    ),
+                }
+            time.sleep(0.08)
+            enter_res = self.input.press_key("enter")
+            if not enter_res.get("success"):
+                self.state.pending_confirmation = None
+                return {
+                    "success": False,
+                    "action": "send_message",
+                    "error": "send_key_failed",
+                    "sent_count": sent_count,
+                    "message": (
+                        f"Typed message {idx + 1}/{repeat_count} for {recipient} "
+                        "but could not press Enter."
+                    ),
+                }
+            sent_count += 1
+            if idx + 1 < repeat_count:
+                time.sleep(0.14)
 
         self.state.pending_confirmation = None
         self.state.update(
             last_action="send_message",
-            last_verification={"success": True, "sent": True, "recipient": recipient},
+            last_verification={
+                "success": True,
+                "sent": True,
+                "recipient": recipient,
+                "sent_count": sent_count,
+            },
         )
 
+        msg_done = (
+            f"I sent '{msg_text}' {sent_count} times to {recipient} in {canon_app.title()}."
+            if sent_count > 1
+            else f"I sent the message to {recipient} in {canon_app.title()}."
+        )
         return {
             "success": True,
             "action": "send_message",
-            "message": f"I sent the message to {recipient} in {canon_app.title()}.",
+            "message": msg_done,
+            "sent_count": sent_count,
             "verification": "submitted",
         }
 
