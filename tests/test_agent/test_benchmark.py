@@ -280,6 +280,11 @@ def test_benchmark_test_10_to_12_whatsapp_confirmation_and_career_isolation(benc
     win_ctrl.find_window.return_value = {"hwnd": 4004, "window_id": "4004", "title": "WhatsApp"}
     win_ctrl.is_window_active.return_value = True
     win_ctrl.bring_to_front.return_value = True
+    fake_input = MagicMock()
+    fake_input.hotkey.return_value = {"success": True}
+    fake_input.press_key.return_value = {"success": True}
+    fake_input.type_text.return_value = {"success": True}
+    harness.messaging_controller.input = fake_input
 
     route10 = router.route("Open WhatsApp and message Lohit saying hi.")
     assert route10.is_compound

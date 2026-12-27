@@ -254,7 +254,7 @@ class MessagingController:
         return {
             "success": True,
             "action": "send_message",
-            "message": f"Typed and submitted '{msg_text}' to {recipient} in {canon_app.title()}.",
+            "message": f"I sent the message to {recipient} in {canon_app.title()}.",
             "verification": "submitted",
         }
 
