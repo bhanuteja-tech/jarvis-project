@@ -63,9 +63,19 @@ class Settings(BaseSettings):
     rapidapi_max_retries: int = Field(default=2, ge=0, le=10)
     rapidapi_max_pages: int = Field(default=5, ge=1, le=50)
 
-    #: ElevenLabs TTS API Key
+    #: ElevenLabs API Key (STT & final TTS fallback; strictly optional)
     elevenlabs_api_key: SecretStr = SecretStr("")
     eleven_labs_api_key: SecretStr = SecretStr("")
+
+    # --- Voice / TTS configuration (Kokoro -> Browser -> ElevenLabs) --------
+    tts_provider: str = "kokoro"
+    tts_fallback_enabled: bool = True
+    kokoro_voice: str = "af_heart"
+    kokoro_speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    kokoro_model_path: str = ""
+    kokoro_voices_path: str = ""
+    kokoro_timeout_seconds: float = Field(default=25.0, ge=1.0, le=120.0)
+    elevenlabs_tts_fallback_enabled: bool = True
 
     career_fetch_timeout_seconds: float = Field(default=20.0, gt=0)
     career_max_attempts: int = Field(default=2, ge=1, le=10)
@@ -290,6 +300,15 @@ class Settings(BaseSettings):
             raise RuntimeError(
                 "PRODUCTION SAFETY ERROR: JARVIS_ALLOW_UNAUTHENTICATED must be false in production."
             )
+
+    @field_validator("tts_provider")
+    @classmethod
+    def _normalize_tts_provider(cls, value: str) -> str:
+        normalized = (value or "kokoro").strip().lower()
+        allowed = {"kokoro", "browser", "elevenlabs"}
+        if normalized not in allowed:
+            raise ValueError(f"tts_provider must be one of {sorted(allowed)}")
+        return normalized
 
     @field_validator("log_level")
     @classmethod

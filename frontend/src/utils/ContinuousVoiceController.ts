@@ -15,6 +15,8 @@
  *    stream WITHOUT opening a second conflicting `getUserMedia` handle!
  */
 
+import { ttsManager } from './ttsManager'
+
 export type VoiceSessionState =
   | 'IDLE'
   | 'LISTENING'
@@ -364,10 +366,7 @@ export class ContinuousVoiceController {
 
     this.teardownServerVad()
     this.stopRecognitionCleanly()
-
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel()
-    }
+    ttsManager.stop()
     this.ttsStatus = 'IDLE'
     this.currentAudioLevel = 0
     this.setState('ENDED')
@@ -810,30 +809,13 @@ export class ContinuousVoiceController {
     this.addEvent('TTS_START', cleanedText.slice(0, 30))
     if (this.sttMode === 'browser') this.stopRecognitionCleanly()
 
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      this.ttsStatus = 'IDLE'
-      this.resumeListening()
-      return
-    }
-
-    try {
-      window.speechSynthesis.cancel()
-      const utterance = new SpeechSynthesisUtterance(cleanedText)
-      utterance.rate = 1.05
-      utterance.pitch = 1.0
-      const voices = window.speechSynthesis.getVoices()
-      const preferred = voices.find(
-        (v) =>
-          v.lang.startsWith('en') &&
-          (v.name.includes('Natural') ||
-            v.name.includes('Google') ||
-            v.name.includes('David') ||
-            v.name.includes('Zira') ||
-            v.name.includes('Samantha'))
-      )
-      if (preferred) utterance.voice = preferred
-
-      utterance.onstart = () => {
+    const activeGen = this.generation
+    void ttsManager.speak(cleanedText, {
+      onStart: (provider) => {
+        if (activeGen !== this.generation || !this.isActive) {
+          ttsManager.stop()
+          return
+        }
         this.ttsStartTimestamp = Date.now()
         if (this.responseTimestamp) {
           this.latencies.responseToTtsStartMs = Math.max(
@@ -841,17 +823,10 @@ export class ContinuousVoiceController {
             this.ttsStartTimestamp - this.responseTimestamp
           )
         }
-        this.addEvent('TTS_PLAYING')
-        if (this.keepAliveInterval) clearInterval(this.keepAliveInterval)
-        this.keepAliveInterval = setInterval(() => {
-          if (window.speechSynthesis.speaking) {
-            window.speechSynthesis.pause()
-            window.speechSynthesis.resume()
-          }
-        }, 4000)
-      }
-
-      utterance.onend = () => {
+        this.addEvent('TTS_PLAYING', provider)
+      },
+      onEnd: () => {
+        if (activeGen !== this.generation) return
         if (this.keepAliveInterval) {
           clearInterval(this.keepAliveInterval)
           this.keepAliveInterval = null
@@ -863,30 +838,18 @@ export class ContinuousVoiceController {
         } else {
           this.resumeListening()
         }
-      }
-
-      utterance.onerror = (e) => {
-        if (this.keepAliveInterval) {
-          clearInterval(this.keepAliveInterval)
-          this.keepAliveInterval = null
-        }
-        this.ttsStatus = 'IDLE'
-        this.addEvent('TTS_ERROR', String(e.error))
-        if (this.isActive && !this.userExplicitlyStopped) this.resumeListening()
-      }
-
-      window.speechSynthesis.speak(utterance)
-    } catch {
-      this.ttsStatus = 'IDLE'
-      this.resumeListening()
-    }
+      },
+      onError: (errMsg) => {
+        if (activeGen !== this.generation) return
+        this.ttsStatus = 'ERROR'
+        this.addEvent('TTS_ERROR', errMsg)
+      },
+    })
   }
 
   public bargeIn(): void {
     this.addEvent('BARGE_IN', `gen ${this.generation}`)
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel()
-    }
+    ttsManager.stop()
     if (this.keepAliveInterval) {
       clearInterval(this.keepAliveInterval)
       this.keepAliveInterval = null

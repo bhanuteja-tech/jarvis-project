@@ -27,13 +27,17 @@ def test_voice_capabilities_reports_provider_without_leaking_key() -> None:
     c_on = _client(secret)
     r_on = c_on.get("/api/voice/capabilities")
     assert r_on.status_code == 200
-    assert r_on.json() == {"stt_available": True, "stt_provider": "elevenlabs_scribe"}
+    d_on = r_on.json()
+    assert d_on["stt_available"] is True
+    assert d_on["stt_provider"] == "elevenlabs_scribe"
     assert secret not in r_on.text
 
     c_off = _client("")
     r_off = c_off.get("/api/voice/capabilities")
     assert r_off.status_code == 200
-    assert r_off.json() == {"stt_available": False, "stt_provider": "browser"}
+    d_off = r_off.json()
+    assert d_off["stt_available"] is False
+    assert d_off["stt_provider"] == "browser"
 
 
 def test_stt_requires_key_and_rejects_empty_audio() -> None:

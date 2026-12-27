@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { Activity, Send, Mic, MicOff, Paperclip, Volume2, VolumeX, Square } from 'lucide-react'
 import { useStore } from '../store/useStore'
 import type { Message } from '../hooks/useWebSocket'
-import { speakText, stopSpeaking } from '../utils/speech'
+import { ttsManager } from '../utils/ttsManager'
 import { continuousVoiceController, VoiceSessionState } from '../utils/ContinuousVoiceController'
 
 interface ConversationPanelProps {
@@ -124,30 +124,30 @@ export function ConversationPanel({ messages, onSendMessage, onResumeUpload }: C
 
   const handleSpeak = useCallback((msgId: string, text: string) => {
     if (speakingMsgId === msgId) {
-      stopSpeaking()
+      ttsManager.stop()
       setSpeakingMsgId(null)
       useStore.getState().setAiCoreState('idle')
       useStore.getState().setAiCoreLabel('Ready')
       return
     }
 
-    const started = speakText(
-      text,
-      () => {
+    void ttsManager.speak(text, {
+      onStart: () => {
         setSpeakingMsgId(msgId)
         useStore.getState().setAiCoreState('speaking')
         useStore.getState().setAiCoreLabel('Speaking...')
       },
-      () => {
-        setSpeakingMsgId(null)
+      onEnd: () => {
+        setSpeakingMsgId((cur) => (cur === msgId ? null : cur))
         useStore.getState().setAiCoreState('idle')
         useStore.getState().setAiCoreLabel('Ready')
-      }
-    )
-
-    if (!started) {
-      alert('Text-to-speech is not supported or failed in this browser.')
-    }
+      },
+      onError: () => {
+        setSpeakingMsgId((cur) => (cur === msgId ? null : cur))
+        useStore.getState().setAiCoreState('idle')
+        useStore.getState().setAiCoreLabel('Ready')
+      },
+    })
   }, [speakingMsgId])
 
   useEffect(() => {
