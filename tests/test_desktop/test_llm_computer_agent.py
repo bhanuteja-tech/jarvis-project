@@ -155,15 +155,23 @@ class MockHarness:
         return {"success": True, "action": "browser_click", "target": target}
 
     def send_message(
-        self, recipient: str, message: str, platform: str = "whatsapp"
+        self,
+        recipient: str,
+        message: str,
+        platform: str = "whatsapp",
+        *,
+        confirmed: bool = False,
     ) -> dict[str, Any]:
+        action = "send_message" if confirmed else "prepare_message"
         self.executed_tools.append(
-            ("send_message", {"recipient": recipient, "message": message, "platform": platform})
+            (action, {"recipient": recipient, "message": message, "platform": platform})
         )
         return {
             "success": True,
-            "action": "send_message",
+            "action": action,
+            "needs_confirmation": not confirmed,
             "recipient": recipient,
+            "text": message,
             "message": message,
         }
 
