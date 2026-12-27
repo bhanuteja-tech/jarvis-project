@@ -99,6 +99,27 @@ export interface ComputerStateInfo {
   timeoutSeconds?: number | null
   dangerLevel?: 'high' | 'medium' | 'critical' | null
   blastRadius?: string | null
+  // Phase D/E live control state
+  controlMode?: 'do' | 'teach'
+  controlSpeed?: 'careful' | 'normal' | 'fast'
+  privacyMode?: 'local_only' | 'hybrid' | 'cloud_fast'
+  previewEnabled?: boolean
+  pausedByUser?: boolean
+  pauseReason?: string | null
+  sensitiveBlockedReason?: string | null
+  undoAvailable?: { tool: string; description: string } | null
+  previewFrameBase64?: string | null
+  previewFrameWidth?: number | null
+  previewFrameHeight?: number | null
+  cursorTarget?: {
+    kind?: string
+    x?: number
+    y?: number
+    rect?: [number, number, number, number]
+    label?: string
+    mode?: string
+    color?: string
+  } | null
   stepResults: Array<{
     step_id: string
     description: string
@@ -304,6 +325,18 @@ export const useStore = create<JarvisState>((set) => ({
     confirmTool: null,
     confirmParams: null,
     confirmActionId: null,
+    controlMode: 'do',
+    controlSpeed: 'normal',
+    privacyMode: 'hybrid',
+    previewEnabled: false,
+    pausedByUser: false,
+    pauseReason: null,
+    sensitiveBlockedReason: null,
+    undoAvailable: null,
+    previewFrameBase64: null,
+    previewFrameWidth: null,
+    previewFrameHeight: null,
+    cursorTarget: null,
     stepResults: [],
     latencyMetrics: null,
   },

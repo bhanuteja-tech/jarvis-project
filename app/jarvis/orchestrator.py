@@ -815,6 +815,84 @@ class JarvisOrchestrator:
             )
             return
 
+        if message_type == "set_control_prefs":
+            if effective_mode != "computer":
+                await emitter.emit(
+                    ev.EventType.ERROR,
+                    message="Control preferences are only available in Computer Control mode.",
+                )
+                return
+            from app.computer.live_loop import LiveControlCoordinator
+
+            ctrl = getattr(session, "live_control", None)
+            if ctrl is None:
+                ctrl = LiveControlCoordinator()
+                session.live_control = ctrl  # type: ignore[attr-defined]
+            updates = message.get("prefs") if isinstance(message.get("prefs"), dict) else message
+            ctrl.preferences.update(updates)
+            await emitter.emit(
+                ev.EventType.CONTROL_PREFS_UPDATED,
+                **ctrl.status_snapshot(),
+            )
+            return
+
+        if message_type == "pause_task":
+            ctrl = getattr(session, "live_control", None)
+            if ctrl is not None:
+                ctrl.override_monitor.pause_manually("Paused by you from Mission Console.")
+                ctrl.overlay.clear()
+            agent = getattr(session, "computer_agent", None)
+            if agent is not None:
+                agent.cancel_current_task()
+            await self._cancel(emitter, quiet=True)
+            await emitter.emit(
+                ev.EventType.AGENT_PAUSED_BY_USER,
+                reason="Paused by you from Mission Console.",
+            )
+            return
+
+        if message_type == "resume_task":
+            ctrl = getattr(session, "live_control", None)
+            if ctrl is not None:
+                ctrl.override_monitor.resume()
+                await emitter.emit(
+                    ev.EventType.CONTROL_PREFS_UPDATED,
+                    **ctrl.status_snapshot(),
+                )
+            return
+
+        if message_type == "undo_last_action":
+            if effective_mode != "computer":
+                await emitter.emit(ev.EventType.ERROR, message="Undo is only available in Computer Control mode.")
+                return
+            ctrl = getattr(session, "live_control", None)
+            entry = ctrl.pop_undo() if ctrl is not None else None
+            self._run_counter += 1
+            run_id = f"run_{session.session_id[:8]}_{self._run_counter:04d}_{time.time_ns()}"
+            if entry is None:
+                await emitter.emit(ev.EventType.AGENT_STARTED, run_id=run_id, action="undo")
+                await self._speak(emitter, run_id, "Nothing available to undo.")
+                await emitter.emit(ev.EventType.AGENT_COMPLETED, run_id=run_id)
+                return
+            await emitter.emit(
+                ev.EventType.AGENT_STARTED,
+                run_id=run_id,
+                action="undo",
+                params={"tool": entry.tool},
+            )
+            self._spawn_run(
+                emitter,
+                run_id,
+                lambda: self._handle_semantic_computer_control(
+                    f"Undo: {entry.description}",
+                    emitter,
+                    run_id,
+                    session=session,
+                    confirmed_action={"tool": entry.tool, "arguments": entry.arguments},
+                ),
+            )
+            return
+
         if message_type == "confirm_action":
             if effective_mode != "computer":
                 await emitter.emit(
@@ -1490,6 +1568,15 @@ class JarvisOrchestrator:
             if session is not None:
                 session.computer_agent = agent
 
+        # Ensure per-session LiveControlCoordinator is attached so Teach Mode,
+        # physical override pause, speed dwell, and undo stack stay in sync.
+        if session is not None:
+            if getattr(session, "live_control", None) is None:
+                from app.computer.live_loop import LiveControlCoordinator
+
+                session.live_control = LiveControlCoordinator()  # type: ignore[attr-defined]
+            agent.live_control = session.live_control
+
         await emitter.emit(
             ev.EventType.COMPUTER_PLAN_START,
             run_id=run_id,
@@ -1686,6 +1773,42 @@ class JarvisOrchestrator:
                         generation=agent_event.get("generation"),
                         verified=agent_event.get("verified", True),
                     )
+                    _lc = getattr(session, "live_control", None) if session is not None else None
+                    if _lc is not None:
+                        _undo = _lc.peek_undo()
+                        if _undo is not None:
+                            await emitter.emit(
+                                ev.EventType.UNDO_AVAILABLE,
+                                run_id=run_id,
+                                tool=_undo.tool,
+                                description=_undo.description,
+                            )
+                        _ct = _lc.overlay.current_target
+                        if _ct is not None:
+                            await emitter.emit(ev.EventType.CURSOR_TARGET, run_id=run_id, **_ct)
+                        if _lc.preferences.preview_enabled:
+                            from app.desktop.screen_observer import default_screen_observer
+
+                            f_res = await asyncio.to_thread(
+                                default_screen_observer.capture_frame_in_memory,
+                                max_width=960,
+                                quality=62,
+                            )
+                            if f_res.get("blocked"):
+                                await emitter.emit(
+                                    ev.EventType.SENSITIVE_SCREEN_BLOCKED,
+                                    run_id=run_id,
+                                    category=f_res.get("category"),
+                                    reason=f_res.get("message", "Sensitive screen blocked preview."),
+                                )
+                            elif f_res.get("success") and f_res.get("frame") is not None:
+                                frame_obj = f_res["frame"]
+                                await emitter.emit(
+                                    ev.EventType.SCREEN_FRAME,
+                                    run_id=run_id,
+                                    image_base64=frame_obj.to_base64(),
+                                    **frame_obj.to_metadata_dict(),
+                                )
 
                 elif etype == "task_failed":
                     await emitter.emit(

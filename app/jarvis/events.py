@@ -78,6 +78,15 @@ class EventType(StrEnum):
     # -----------------------------------------------------------------------
     ACTION_REQUEST = "action_request"
     ACTION_RESULT = "action_result"
+    # -----------------------------------------------------------------------
+    # Phase D/E (Skydive-Grade Live Control Events)
+    # -----------------------------------------------------------------------
+    SCREEN_FRAME = "screen_frame"
+    CURSOR_TARGET = "cursor_target"
+    AGENT_PAUSED_BY_USER = "agent_paused_by_user"
+    SENSITIVE_SCREEN_BLOCKED = "sensitive_screen_blocked"
+    UNDO_AVAILABLE = "undo_available"
+    CONTROL_PREFS_UPDATED = "control_prefs_updated"
 
 
 @dataclass

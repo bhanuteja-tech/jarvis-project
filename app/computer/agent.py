@@ -182,7 +182,7 @@ class LLMComputerAgent:
         task_id = f"task_{uuid.uuid4().hex[:8]}"
         self.active_task_id = task_id
 
-        # Sync TypedContext and conversation memory with session if available
+        # Sync TypedContext, LiveControlCoordinator, and conversation memory with session if available
         if session is not None:
             if hasattr(session, "typed_context") and session.typed_context is not None:
                 self.typed_context = session.typed_context
@@ -192,6 +192,8 @@ class LLMComputerAgent:
                 self.circuit_breaker = session.circuit_breaker
             else:
                 session.circuit_breaker = self.circuit_breaker
+            if hasattr(session, "live_control") and session.live_control is not None:
+                self.live_control = session.live_control
         elif not hasattr(self, "circuit_breaker") or self.circuit_breaker is None:
             self.circuit_breaker = ActionCircuitBreaker()
 
@@ -2724,6 +2726,33 @@ class LLMComputerAgent:
 
     async def _execute_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Dispatch primitive tool to the computer harness."""
+        live_ctrl = getattr(self, "live_control", None)
+        if live_ctrl is not None:
+            if live_ctrl.override_monitor.is_paused:
+                return {
+                    "success": False,
+                    "action": tool_name,
+                    "cancelled": True,
+                    "paused_by_user": True,
+                    "message": live_ctrl.override_monitor.pause_reason or "Paused — you took control.",
+                }
+            if not live_ctrl.is_tool_allowed_in_current_mode(tool_name):
+                rect = None
+                if tool_name in {"click_element", "type_into_element", "set_toggle"} and arguments.get("element_id") is not None:
+                    from app.desktop.accessibility import default_accessibility_provider
+
+                    el = default_accessibility_provider.get_cached_element(int(arguments["element_id"]))
+                    if el is not None:
+                        rect = [el.left, el.top, el.right, el.bottom]
+                return live_ctrl.build_teach_guidance(tool_name, arguments, element_rect=rect)
+
+        result = await self._execute_tool_inner(tool_name, arguments)
+        if live_ctrl is not None and isinstance(result, dict) and result.get("success"):
+            live_ctrl.record_undo(result)
+        return result
+
+    async def _execute_tool_inner(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Inner tool dispatcher (called after live-control override and Teach Mode guards)."""
         if tool_name == "open_application":
             app = arguments.get("application", "")
             app_lower = app.lower().strip()

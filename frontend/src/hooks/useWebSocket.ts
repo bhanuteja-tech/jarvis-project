@@ -704,6 +704,64 @@ export function useWebSocket(wsPath?: string) {
         break
       }
 
+      case 'control_prefs_updated': {
+        const prefs = data.preferences || data
+        const override = data.override || {}
+        store.setComputerState({
+          controlMode: prefs.mode || 'do',
+          controlSpeed: prefs.speed || 'normal',
+          privacyMode: prefs.privacy_mode || 'hybrid',
+          previewEnabled: Boolean(prefs.preview_enabled),
+          pausedByUser: Boolean(override.paused),
+          pauseReason: override.reason || null,
+          ...(data.undo_available !== undefined ? { undoAvailable: data.undo_available } : {}),
+        })
+        break
+      }
+
+      case 'agent_paused_by_user': {
+        store.setComputerState({
+          isRunning: false,
+          pausedByUser: true,
+          pauseReason: data.reason || 'Paused — you took control.',
+          cursorTarget: null,
+        })
+        store.setAiCoreState('interrupted')
+        store.setAiCoreLabel('Paused by you')
+        break
+      }
+
+      case 'sensitive_screen_blocked': {
+        store.setComputerState({
+          sensitiveBlockedReason: data.reason || 'Sensitive screen detected — preview paused.',
+          previewFrameBase64: null,
+          cursorTarget: null,
+        })
+        break
+      }
+
+      case 'screen_frame': {
+        store.setComputerState({
+          previewFrameBase64: data.image_base64 || null,
+          previewFrameWidth: data.original_width || data.width || null,
+          previewFrameHeight: data.original_height || data.height || null,
+          sensitiveBlockedReason: null,
+        })
+        break
+      }
+
+      case 'cursor_target': {
+        store.setComputerState({ cursorTarget: data })
+        break
+      }
+
+      case 'undo_available': {
+        store.setComputerState({
+          undoAvailable: data.tool ? { tool: data.tool, description: data.description || data.tool } : null,
+        })
+        break
+      }
+
       case 'computer_response': {
         const needsConfirm = data.needs_confirm ?? false
         store.setComputerState({
@@ -912,10 +970,18 @@ export function useWebSocket(wsPath?: string) {
     }
   }, [])
 
+  const sendControlCommand = useCallback((type: string, payload: Record<string, any> = {}) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      const mode = useStore.getState().appMode
+      wsRef.current.send(JSON.stringify({ type, mode, ...payload }))
+    }
+  }, [])
+
   return {
     messages,
     sendMessage,
     sendConfirmation,
+    sendControlCommand,
     sendVoiceTurn,
     sendVoiceBargeIn,
     sendResumeFile,

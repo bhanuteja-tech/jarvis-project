@@ -107,11 +107,17 @@ export function AICore() {
 
   const rawState = isVoiceActive
     ? voiceState.toLowerCase()
-    : computerState.needsConfirm && appMode === 'computer'
-      ? 'awaiting_approval'
-      : computerState.isRunning && appMode === 'computer'
-        ? 'executing'
-        : storeState
+    : computerState.sensitiveBlockedReason && appMode === 'computer'
+      ? 'sensitive_blocked'
+      : computerState.pausedByUser && appMode === 'computer'
+        ? 'paused_by_user'
+        : computerState.needsConfirm && appMode === 'computer'
+          ? 'awaiting_approval'
+          : computerState.controlMode === 'teach' && computerState.isRunning && appMode === 'computer'
+            ? 'teaching'
+            : computerState.isRunning && appMode === 'computer'
+              ? 'executing'
+              : storeState
   const cfg =
     rawState === 'awaiting_approval'
       ? {
@@ -120,7 +126,28 @@ export function AICore() {
           orb: 'thinking' as OrbMode,
           pill: 'text-amber-300 bg-amber-500/10 border-amber-500/30',
         }
-      : STATE_CONFIG[rawState] || STATE_CONFIG.idle
+      : rawState === 'paused_by_user'
+        ? {
+            label: 'Paused by you',
+            note: 'You have full control. Resume or send a new instruction anytime.',
+            orb: 'idle' as OrbMode,
+            pill: 'text-amber-200 bg-amber-500/10 border-amber-500/25',
+          }
+        : rawState === 'sensitive_blocked'
+          ? {
+              label: 'Sensitive screen',
+              note: 'Visual capture paused automatically to protect private data.',
+              orb: 'error' as OrbMode,
+              pill: 'text-rose-300 bg-rose-500/10 border-rose-500/30',
+            }
+          : rawState === 'teaching'
+            ? {
+                label: 'Teaching',
+                note: 'Highlighting steps visually without clicking anything.',
+                orb: 'listening' as OrbMode,
+                pill: 'text-cyan-300 bg-cyan-500/10 border-cyan-500/30',
+              }
+            : STATE_CONFIG[rawState] || STATE_CONFIG.idle
 
   const handleOrbClick = useCallback(() => {
     if (isVoiceActive) {

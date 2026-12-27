@@ -106,6 +106,8 @@ class ActionCircuitBreaker:
             "url": obs_dict.get("current_url") or (obs_dict.get("browser") or {}).get("url"),
             "directory": obs_dict.get("current_directory"),
             "focused": obs_dict.get("focused_element"),
+            "ui_tree_hash": obs_dict.get("ui_tree_hash"),
+            "frame_hash": obs_dict.get("frame_hash"),
         }
         raw = json.dumps(salient, sort_keys=True, default=str)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()

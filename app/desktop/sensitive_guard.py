@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 _SENSITIVE_WINDOW_PATTERNS: tuple[tuple[str, str], ...] = (
-    (r"(?i)\b(?:1password|bitwarden|keepass|lastpass|dashlane|nordpass|keeper)\b", "password_manager"),
+    (r"(?i)\b(?:1password|bitwarden|vaultwarden|keepass(?:xc)?|lastpass|dashlane|nordpass|keeper|proton\s*pass|enpass)\b", "password_manager"),
     (r"(?i)\b(?:windows\s+security|user\s+account\s+control|credential\s+manager)\b", "os_security_prompt"),
     (r"(?i)\b(?:incognito|inprivate)\b", "private_browser_window"),
     (r"(?i)\b(?:sign\s+in|log\s*in|2fa|two[- ]factor|authenticator|otp)\b", "auth_screen"),

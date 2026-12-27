@@ -14,13 +14,18 @@ import {
   Laptop,
   Square,
   Sparkles,
+  RotateCcw,
+  Pause,
+  Play,
 } from 'lucide-react'
 import { useStore } from '../store/useStore'
 import { ConfirmationInterlock, type ConfirmationRequest } from '../components/ConfirmationInterlock'
+import { LiveScreenPreview } from '../components/LiveScreenPreview'
 
 interface ComputerControlPageProps {
   sendMessage: (text: string) => void
   sendConfirmation?: (actionId: string, approved: boolean) => void
+  sendControlCommand?: (type: string, payload?: Record<string, any>) => void
 }
 
 const QUICK_CARDS = [
@@ -105,11 +110,35 @@ function StatusIndicator({
   )
 }
 
-export function ComputerControlPage({ sendMessage, sendConfirmation }: ComputerControlPageProps) {
-  const { computerState, computerContext } = useStore()
+export function ComputerControlPage({
+  sendMessage,
+  sendConfirmation,
+  sendControlCommand,
+}: ComputerControlPageProps) {
+  const { computerState, computerContext, setComputerState } = useStore()
   const [debugOpen, setDebugOpen] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+
+  const controlMode = computerState.controlMode || 'do'
+  const controlSpeed = computerState.controlSpeed || 'normal'
+  const privacyMode = computerState.privacyMode || 'hybrid'
+  const previewEnabled = Boolean(computerState.previewEnabled)
+
+  const updatePrefs = useCallback(
+    (patch: Record<string, any>) => {
+      setComputerState(
+        {
+          ...(patch.mode ? { controlMode: patch.mode } : {}),
+          ...(patch.speed ? { controlSpeed: patch.speed } : {}),
+          ...(patch.privacy_mode ? { privacyMode: patch.privacy_mode } : {}),
+          ...(patch.preview_enabled !== undefined ? { previewEnabled: patch.preview_enabled } : {}),
+        },
+      )
+      sendControlCommand?.('set_control_prefs', { prefs: patch })
+    },
+    [sendControlCommand, setComputerState],
+  )
 
   const handleApproveConfirm = useCallback(
     (actionId: string) => {
@@ -306,6 +335,87 @@ export function ComputerControlPage({ sendMessage, sendConfirmation }: ComputerC
 
           {/* Scrollable Journal / Friendly Empty State */}
           <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 scrollbar-thin">
+            {/* Phase E: Compact Do/Teach, Speed, Privacy & Undo Control Strip */}
+            <div className="flex flex-wrap items-center gap-2 text-[10px]">
+              <div className="inline-flex rounded-full bg-[#131822] border border-white/10 p-0.5">
+                {(['do', 'teach'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => updatePrefs({ mode: m })}
+                    className={`px-2.5 py-0.5 rounded-full font-medium capitalize transition-colors cursor-pointer ${
+                      controlMode === m
+                        ? m === 'teach'
+                          ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
+                          : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                        : 'text-jarvis-muted hover:text-white'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+
+              <select
+                aria-label="Execution speed"
+                value={controlSpeed}
+                onChange={(e) => updatePrefs({ speed: e.target.value })}
+                className="px-2 py-1 rounded-full bg-[#131822] border border-white/10 text-jarvis-light font-mono text-[10px] focus:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400"
+              >
+                <option value="careful">Speed: Careful</option>
+                <option value="normal">Speed: Normal</option>
+                <option value="fast">Speed: Fast</option>
+              </select>
+
+              <select
+                aria-label="Privacy mode"
+                value={privacyMode}
+                onChange={(e) => updatePrefs({ privacy_mode: e.target.value })}
+                className="px-2 py-1 rounded-full bg-[#131822] border border-white/10 text-jarvis-light font-mono text-[10px] focus:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400"
+              >
+                <option value="local_only">Privacy: Local</option>
+                <option value="hybrid">Privacy: Hybrid</option>
+                <option value="cloud_fast">Privacy: Cloud</option>
+              </select>
+
+              {computerState.undoAvailable && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setComputerState({ undoAvailable: null })
+                    sendControlCommand?.('undo_last_action')
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-violet-500/15 text-violet-200 border border-violet-400/35 hover:bg-violet-500/25 cursor-pointer"
+                  title={computerState.undoAvailable.description}
+                >
+                  <RotateCcw size={10} />
+                  <span>Undo</span>
+                </button>
+              )}
+            </div>
+
+            {computerState.pausedByUser && (
+              <div className="p-3 rounded-2xl border border-amber-400/35 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 text-amber-200">
+                  <Pause size={14} className="shrink-0" />
+                  <span>{computerState.pauseReason || 'Paused — you took control.'}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setComputerState({ pausedByUser: false, pauseReason: null })
+                      sendControlCommand?.('resume_task')
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-emerald-500/20 text-emerald-200 border border-emerald-400/35 hover:bg-emerald-500/30 cursor-pointer"
+                  >
+                    <Play size={10} />
+                    <span>Resume</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {confirmRequest && (
               <ConfirmationInterlock request={confirmRequest} />
             )}
@@ -508,6 +618,18 @@ export function ComputerControlPage({ sendMessage, sendConfirmation }: ComputerC
           </div>
 
           {/* Diagnostic Telemetry Accordion */}
+          <LiveScreenPreview
+            previewEnabled={previewEnabled}
+            frameBase64={computerState.previewFrameBase64 || null}
+            frameWidth={computerState.previewFrameWidth || null}
+            frameHeight={computerState.previewFrameHeight || null}
+            cursorTarget={computerState.cursorTarget || null}
+            sensitiveReason={computerState.sensitiveBlockedReason || null}
+            isRunning={computerState.isRunning}
+            onTogglePreview={() => updatePrefs({ preview_enabled: !previewEnabled })}
+            onPauseTakeControl={() => sendControlCommand?.('pause_task')}
+          />
+
           <div className="border border-white/10 bg-[#131822] rounded-2xl overflow-hidden text-xs">
             <button
               type="button"
