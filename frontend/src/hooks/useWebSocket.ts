@@ -846,6 +846,8 @@ export function useWebSocket(wsPath?: string) {
         generation,
         mode,
       }))
+    } else {
+      continuousVoiceController.reportError('Not connected to Jarvis server. Refresh and try again.')
     }
   }, [])
 

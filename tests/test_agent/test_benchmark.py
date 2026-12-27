@@ -285,6 +285,16 @@ def test_benchmark_test_10_to_12_whatsapp_confirmation_and_career_isolation(benc
     fake_input.press_key.return_value = {"success": True}
     fake_input.type_text.return_value = {"success": True}
     harness.messaging_controller.input = fake_input
+    harness.messaging_controller._select_contact_via_uia = lambda hwnd, rec: (
+        True,
+        True,
+        rec,
+        rec,
+    )
+    harness.messaging_controller._verify_active_chat_matches = lambda hwnd, rec: (
+        True,
+        rec,
+    )
 
     route10 = router.route("Open WhatsApp and message Lohit saying hi.")
     assert route10.is_compound

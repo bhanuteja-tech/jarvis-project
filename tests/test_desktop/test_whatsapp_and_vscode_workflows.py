@@ -190,3 +190,49 @@ def test_harness_confirmed_send_executes_send_not_prepare() -> None:
     assert res["success"] is True
     harness.messaging_controller.execute_confirmed_send.assert_called_once()
     harness.messaging_controller.prepare_message.assert_not_called()
+
+
+def test_recipient_matching_distinguishes_chelli_from_lohith() -> None:
+    from app.desktop.messaging_controller import _recipient_matches_label, _recipient_score
+
+    lohith_row = "1 unread message Lohith.. 4:25 pm Sticker"
+    chelli_row = "Chelli ❣️ Yesterday https://netmirror.gg/10/en-in"
+
+    assert _recipient_matches_label("Chelli", chelli_row) is True
+    assert _recipient_matches_label("Chelli", lohith_row) is False
+    assert _recipient_matches_label("Lohith", lohith_row) is True
+    assert _recipient_matches_label("Lohith", chelli_row) is False
+    assert _recipient_score("Chelli", chelli_row) > _recipient_score("Chelli", lohith_row)
+
+
+def test_execute_confirmed_send_refuses_wrong_open_chat_header() -> None:
+    inp = _FakeInput()
+    win = {"hwnd": 99, "window_id": "w99", "title": "WhatsApp"}
+
+    class _UiaAvailable:
+        is_available = True
+
+    state = ComputerState()
+    state.pending_confirmation = {
+        "type": "send_message",
+        "app": "whatsapp",
+        "recipient": "Chelli",
+        "message": "hii",
+    }
+    ctrl = MessagingController(
+        app_controller=_FakeAppCtrl(),  # type: ignore[arg-type]
+        window_controller=_FakeWindowCtrl(win),  # type: ignore[arg-type]
+        ui_automation=_UiaAvailable(),  # type: ignore[arg-type]
+        input_controller=inp,  # type: ignore[arg-type]
+        state=state,
+    )
+    # Simulate Lohith's chat still being open instead of Chelli!
+    ctrl._verify_active_chat_matches = lambda hwnd, rec: (False, "Lohith..")  # type: ignore[method-assign]
+
+    res = ctrl.execute_confirmed_send()
+    assert res["success"] is False
+    assert res["error"] == "recipient_mismatch"
+    assert "Lohith.." in res["message"]
+    assert "Chelli" in res["message"]
+    # CRITICAL: zero characters typed, zero Enter pressed!
+    assert inp.calls == []

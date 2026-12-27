@@ -139,6 +139,7 @@ export class ContinuousVoiceController {
 
   private restartTimeout: any = null
   private keepAliveInterval: any = null
+  private networkRetryCount = 0
 
   private sendVoiceTurnFn: ((text: string, generation: number) => void) | null = null
   private sendVoiceBargeInFn: ((generation: number) => void) | null = null
@@ -307,6 +308,7 @@ export class ContinuousVoiceController {
     this.isCurrentlyEnding = false
     this.isActive = true
     this.errorMessage = null
+    this.networkRetryCount = 0
     this.generation = 1
     this.currentTranscript = ''
     this.interimTranscript = ''
@@ -315,6 +317,27 @@ export class ContinuousVoiceController {
     this.addEvent('SESSION_START')
 
     return this.initAndStartRecognition()
+  }
+
+  public reportError(message: string): void {
+    this.errorMessage = message
+    this.isActive = false
+    this.setState('ERROR')
+    this.addEvent('ERROR', message)
+  }
+
+  private abortForError(message: string): void {
+    this.userExplicitlyStopped = true
+    this.isActive = false
+    this.isCurrentlyEnding = false
+    if (this.restartTimeout) {
+      clearTimeout(this.restartTimeout)
+      this.restartTimeout = null
+    }
+    this.stopRecognitionCleanly()
+    this.errorMessage = message
+    this.setState('ERROR')
+    this.addEvent('ERROR', message)
   }
 
   public stopSession(): void {
@@ -379,6 +402,8 @@ export class ContinuousVoiceController {
 
       rec.onstart = () => {
         this.recognitionRunning = true
+        this.networkRetryCount = 0
+        this.errorMessage = null
         this.addEvent('START')
         this.setState('LISTENING')
         console.log('RECOGNITION STARTED | STATE = LISTENING')
@@ -452,18 +477,19 @@ export class ContinuousVoiceController {
           if (this.isActive && !this.userExplicitlyStopped && this.state !== 'SPEAKING') {
             this.scheduleRestart(100)
           }
-        } else if (event.error === 'not-allowed') {
-          this.errorMessage = 'Microphone permission is required for voice mode.'
-          this.setState('ERROR')
-          this.stopSession()
+        } else if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          this.abortForError('Microphone permission is blocked. Allow mic access in browser settings.')
         } else if (event.error === 'audio-capture') {
-          this.errorMessage = 'No microphone was detected.'
-          this.setState('ERROR')
-          this.stopSession()
+          this.abortForError('No microphone was detected on this device.')
         } else if (event.error === 'network') {
-          if (this.isActive && !this.userExplicitlyStopped) {
+          this.networkRetryCount += 1
+          if (this.networkRetryCount >= 3) {
+            this.abortForError('Browser speech recognition network error. Check internet or try Chrome/Edge.')
+          } else if (this.isActive && !this.userExplicitlyStopped) {
             this.scheduleRestart(400)
           }
+        } else if (event.error !== 'aborted') {
+          this.abortForError(`Voice error: ${event.error}`)
         }
       }
 
@@ -486,8 +512,7 @@ export class ContinuousVoiceController {
       return true
     } catch (err) {
       console.error('Failed to create/start SpeechRecognition:', err)
-      this.errorMessage = 'Failed to initialize microphone.'
-      this.setState('ERROR')
+      this.abortForError('Failed to initialize microphone.')
       return false
     }
   }
