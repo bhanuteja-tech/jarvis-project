@@ -540,14 +540,20 @@ class LLMComputerAgent:
             )
 
             # Bounded tool execution (up to 15s) to guarantee no indefinite blockage
+            tool_timeout = {
+                "describe_screen": 60.0,
+                "open_youtube_channel": 30.0,
+            }.get(tool_name, 15.0)
             try:
                 harness_result = await asyncio.wait_for(
                     self._execute_tool(tool_name, validation.arguments),
-                    timeout=15.0,
+                    timeout=tool_timeout,
                 )
             except TimeoutError:
                 logger.warning(
-                    "Tool %s timed out after 15.0s; checking live observation.", tool_name
+                    "Tool %s timed out after %.1fs; checking live observation.",
+                    tool_name,
+                    tool_timeout,
                 )
                 # Check live state: did the action actually succeed in the real world?
                 obs_check = self.observer.observe()
@@ -754,7 +760,17 @@ class LLMComputerAgent:
                 non_retryable = (
                     harness_result.get("success") is False
                     and (
-                        err_code in {"not_found", "permission_denied", "invalid_path", "missing_directory"}
+                        err_code
+                        in {
+                            "not_found",
+                            "permission_denied",
+                            "invalid_path",
+                            "missing_directory",
+                            "not_on_video_page",
+                            "playwright_unavailable",
+                            "vision_failed",
+                            "timeout",
+                        }
                         or any(
                             phrase in err_msg_lower
                             for phrase in (
@@ -923,7 +939,7 @@ class LLMComputerAgent:
         if "youtube" in g:
             # Multi-step compound goal: "open youtube and search (for) <query>"
             m_yt_compound = re.search(
-                r"(?:open|go\s+to|launch)\s+youtube\s+(?:and|,|then)\s+search\s+(?:for\s+)?(.+)",
+                r"(?:open|go\s+to|launch)\s+youtube\s+(?:and\s+then|,\s*then|and|,|then)\s+search\s+(?:for\s+)?(.+)",
                 clean_goal,
                 re.IGNORECASE,
             )
@@ -1359,13 +1375,33 @@ class LLMComputerAgent:
             "check ram",
             "check memory",
             "disk space",
+            "list monitors",
+            "show monitors",
+            "get monitors",
+            "monitors",
+            "display info",
+            "list displays",
         }:
             return {
                 "decision": "tool_call",
-                "thought": "Reading live system status (CPU, RAM, disk, battery).",
+                "thought": "Reading live system status (CPU, RAM, disk, battery, monitors).",
                 "tool": "get_system_status",
                 "arguments": {},
             }
+
+        m_hotkey = re.match(
+            r"^(?:press|hit|send|use)\s+(?:the\s+)?(?:hotkey|shortcut|keys?\s+)?([a-z0-9]+(?:\s*\+\s*[a-z0-9]+)+)$",
+            g,
+        )
+        if m_hotkey:
+            keys = [k.strip() for k in m_hotkey.group(1).split("+") if k.strip()]
+            if len(keys) >= 2:
+                return {
+                    "decision": "tool_call",
+                    "thought": f"Pressing shortcut {'+'.join(keys)}.",
+                    "tool": "hotkey",
+                    "arguments": {"keys": keys},
+                }
 
         if g in {"list windows", "open windows", "show open windows", "what windows are open"}:
             return {
@@ -2372,6 +2408,19 @@ class LLMComputerAgent:
             "open_youtube_channel",
         }:
             msg = str(last_act.result.get("message") or f"{last_act.tool} completed.")
+            if last_act.tool == "get_system_status" and (
+                "monitor" in g or "display" in g
+            ):
+                mons = last_act.result.get("monitors") or []
+                if mons:
+                    desc = ", ".join(
+                        f"Monitor {m.get('index', i)}: {m.get('width')}x{m.get('height')}"
+                        + (" (primary)" if m.get("primary") else "")
+                        for i, m in enumerate(mons)
+                    )
+                    msg = f"Detected {len(mons)} monitor(s): {desc}."
+                else:
+                    msg = "No display monitor geometry was returned by the OS."
             if last_act.tool == "list_windows":
                 wins = last_act.result.get("windows") or []
                 if wins:
@@ -2452,8 +2501,11 @@ class LLMComputerAgent:
                     "thought": "Documentation search executed.",
                     "response": f"Searched for '{last_act.arguments.get('query')}'.",
                 }
-            # If user's goal was to open an account or watch video, search is only step 1
-            if any(w in g for w in ("account", "profile", "watch", "play", "github")):
+            # If user's goal was to open an account or watch video, search is only step 1.
+            # An explicit search command (e.g. "search FastAPI on GitHub") IS complete.
+            if any(w in g for w in ("account", "profile", "watch", "play")) or (
+                "github" in g and not g.startswith(("search ", "find ", "look up "))
+            ):
                 return None
             return {
                 "decision": "complete",
