@@ -2212,6 +2212,7 @@ class LLMComputerAgent:
                     cu_exc,
                 )
 
+        using_router_client = self.llm_client is None
         client = self.llm_client or self.llm_router.get_client(route_decision)
         if client and getattr(client, "enabled", True):
             try:
@@ -2220,32 +2221,41 @@ class LLMComputerAgent:
                     user_prompt=user_prompt,
                     json_mode=True,
                 )
+                if using_router_client:
+                    self.llm_router.record_success(route_decision.provider)
                 parsed = self._extract_json(response_text)
                 if parsed and "decision" in parsed:
                     return _ground_decision(parsed), telemetry
             except Exception as exc:
+                if using_router_client:
+                    self.llm_router.record_failure(route_decision.provider, exc)
                 logger.warning(
                     "Primary LLM (%s) failed: %s. Attempting fallback.",
                     route_decision.provider,
                     exc,
                 )
-                fallback_client = self.llm_router.get_fallback_client(route_decision)
-                if fallback_client and getattr(fallback_client, "enabled", True):
+                for fb_provider, fb_model, fallback_client in self.llm_router.get_fallback_clients(
+                    route_decision
+                )[:2]:
+                    if not (fallback_client and getattr(fallback_client, "enabled", True)):
+                        continue
                     try:
                         response_text = await fallback_client.generate(
                             system_prompt=SYSTEM_PROMPT,
                             user_prompt=user_prompt,
                             json_mode=True,
                         )
+                        if using_router_client:
+                            self.llm_router.record_success(fb_provider)
                         parsed = self._extract_json(response_text)
                         if parsed and "decision" in parsed:
-                            telemetry["llm_provider"] = (
-                                route_decision.fallback_provider or "fallback"
-                            )
-                            telemetry["llm_model"] = route_decision.fallback_model or ""
+                            telemetry["llm_provider"] = fb_provider
+                            telemetry["llm_model"] = fb_model
                             return _ground_decision(parsed), telemetry
                     except Exception as fb_exc:
-                        logger.warning("Fallback LLM failed: %s", fb_exc)
+                        if using_router_client:
+                            self.llm_router.record_failure(fb_provider, fb_exc)
+                        logger.warning("Fallback LLM (%s) failed: %s", fb_provider, fb_exc)
 
         # 6. Deterministic Semantic Reasoner Fallback (Offline CI / Zero-Latency Guarantee)
         fallback_decision = self._semantic_reasoner_fallback(

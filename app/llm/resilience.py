@@ -10,14 +10,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import threading
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from app.llm.base import (
+    AuthenticationFailedError,
+    InvalidModelError,
     LLMProviderError,
     LLMTimeoutError,
     ProviderHTTPError,
+    ProviderUnavailableError,
     RateLimitedError,
 )
 
@@ -121,4 +126,125 @@ async def execute_with_retry(
             await sleep(delay)
 
 
-__all__ = ["RetryPolicy", "execute_with_retry", "full_jitter"]
+# Cooldown windows for unhealthy providers so callers stop wasting latency on
+# exhausted quotas (402), bad keys (401/403), missing models (404), or outages.
+AUTH_OR_QUOTA_COOLDOWN_SECONDS = 300.0
+TRANSIENT_COOLDOWN_SECONDS = 30.0
+
+
+def classify_failure_cooldown(error: BaseException | int | None) -> tuple[float, str]:
+    """Return ``(cooldown_seconds, reason)`` for a provider error or HTTP status."""
+    status: int | None = error if isinstance(error, int) else getattr(error, "status_code", None)
+    text = str(error or "").lower()
+
+    if (
+        status == 402
+        or "402" in text
+        or "payment required" in text
+        or "insufficient credit" in text
+    ):
+        return AUTH_OR_QUOTA_COOLDOWN_SECONDS, "payment_required"
+    if isinstance(error, AuthenticationFailedError) or status in (401, 403):
+        return AUTH_OR_QUOTA_COOLDOWN_SECONDS, "auth_failed"
+    if isinstance(error, InvalidModelError) or status == 404:
+        return AUTH_OR_QUOTA_COOLDOWN_SECONDS, "invalid_model"
+    if isinstance(error, RateLimitedError) or status == 429:
+        return TRANSIENT_COOLDOWN_SECONDS, "rate_limited"
+    if isinstance(error, (LLMTimeoutError, ProviderUnavailableError)):
+        return TRANSIENT_COOLDOWN_SECONDS, "unavailable_or_timeout"
+    if isinstance(error, ProviderHTTPError) and status is not None and 500 <= status <= 599:
+        return TRANSIENT_COOLDOWN_SECONDS, f"http_{status}"
+    return TRANSIENT_COOLDOWN_SECONDS, "provider_error"
+
+
+class ProviderHealthTracker:
+    """Thread-safe in-memory cooldown tracker keyed by provider name."""
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._states: dict[str, tuple[float, str]] = {}  # provider -> (retry_after_ts, reason)
+
+    def record_failure(
+        self,
+        provider: str,
+        error: BaseException | int | None = None,
+        *,
+        cooldown_seconds: float | None = None,
+    ) -> float:
+        key = (provider or "").strip().lower()
+        if not key:
+            return 0.0
+        default_cd, reason = classify_failure_cooldown(error)
+        cd = max(0.0, float(default_cd if cooldown_seconds is None else cooldown_seconds))
+        retry_at = self._clock() + cd
+        with self._lock:
+            self._states[key] = (retry_at, reason)
+        logger.info(
+            "Provider %s placed on %.0fs cooldown (reason=%s)",
+            key,
+            cd,
+            reason,
+        )
+        return cd
+
+    def record_success(self, provider: str) -> None:
+        key = (provider or "").strip().lower()
+        if not key:
+            return
+        with self._lock:
+            self._states.pop(key, None)
+
+    def cooldown_remaining(self, provider: str) -> float:
+        key = (provider or "").strip().lower()
+        if not key:
+            return 0.0
+        now = self._clock()
+        with self._lock:
+            entry = self._states.get(key)
+            if entry is None:
+                return 0.0
+            retry_at, _reason = entry
+            remaining = retry_at - now
+            if remaining <= 0:
+                self._states.pop(key, None)
+                return 0.0
+            return remaining
+
+    def is_available(self, provider: str) -> bool:
+        return self.cooldown_remaining(provider) <= 0.0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._states.clear()
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        now = self._clock()
+        out: dict[str, dict[str, Any]] = {}
+        with self._lock:
+            for key, (retry_at, reason) in list(self._states.items()):
+                remaining = retry_at - now
+                if remaining <= 0:
+                    self._states.pop(key, None)
+                    continue
+                out[key] = {
+                    "available": False,
+                    "cooldown_remaining_seconds": round(remaining, 1),
+                    "reason": reason,
+                }
+        return out
+
+
+default_provider_health = ProviderHealthTracker()
+
+
+__all__ = [
+    "AUTH_OR_QUOTA_COOLDOWN_SECONDS",
+    "TRANSIENT_COOLDOWN_SECONDS",
+    "ProviderHealthTracker",
+    "RetryPolicy",
+    "classify_failure_cooldown",
+    "default_provider_health",
+    "execute_with_retry",
+    "full_jitter",
+]

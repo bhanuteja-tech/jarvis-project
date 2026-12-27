@@ -26,6 +26,7 @@ from app.llm.catalog import (
     model_for_provider,
     parse_provider_list,
 )
+from app.llm.resilience import ProviderHealthTracker
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +197,7 @@ class RoutingAssistantClient:
         transports: dict[str, Any] | None = None,
         client_builders: dict[str, ClientBuilder] | None = None,
         on_fallback: Callable[[str, str, str], None] | None = None,
+        health_tracker: ProviderHealthTracker | None = None,
     ) -> None:
         self._settings = settings
         self._router = router or LlmRouter(settings)
@@ -204,6 +206,7 @@ class RoutingAssistantClient:
         self._transports = transports or {}
         self._client_builders = client_builders or {}
         self._clients: dict[str, Any] = {}
+        self._health = health_tracker if health_tracker is not None else ProviderHealthTracker()
         #: Optional observer: (failed_provider, next_provider, error_code).
         #: Additive Phase 11 hook — semantics of routing are unchanged.
         self.on_fallback = on_fallback
@@ -219,6 +222,7 @@ class RoutingAssistantClient:
             transports=self._transports,
             client_builders=self._client_builders,
             on_fallback=self.on_fallback,
+            health_tracker=self._health,
         )
         sibling._clients = self._clients
         return sibling
@@ -260,7 +264,9 @@ class RoutingAssistantClient:
         self.last_decision = decision
         if decision is None:
             return []
-        return [decision.provider, *decision.fallback_chain]
+        ordered = [decision.provider, *decision.fallback_chain]
+        healthy = [name for name in ordered if self._health.is_available(name)]
+        return healthy if healthy else ordered
 
     async def generate(
         self,
@@ -282,14 +288,17 @@ class RoutingAssistantClient:
         for name in chain:
             try:
                 client = self._client(name)
-                return await client.generate(
+                result = await client.generate(
                     system_prompt=system_prompt,
                     user_prompt=user_prompt,
                     json_mode=json_mode,
                 )
+                self._health.record_success(name)
+                return result
             except asyncio.CancelledError:
                 raise
             except LLMProviderError as exc:
+                self._health.record_failure(name, exc)
                 last_error = exc
                 logger.warning(
                     "LLM provider failed; considering fallback",
@@ -325,12 +334,14 @@ class RoutingAssistantClient:
                     started = True
                     if isinstance(delta, str) and delta:
                         yield delta
+                self._health.record_success(name)
                 return
             except asyncio.CancelledError:
                 raise
             except LLMProviderError as exc:
                 if started:
                     raise
+                self._health.record_failure(name, exc)
                 last_error = exc
                 logger.warning(
                     "LLM stream failed before deltas; considering fallback",

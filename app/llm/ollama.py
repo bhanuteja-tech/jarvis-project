@@ -48,6 +48,7 @@ class OllamaClient:
         settings: Settings,
         transport: httpx.AsyncBaseTransport | None = None,
         retry_policy: RetryPolicy | None = None,
+        model_override: str | None = None,
     ) -> None:
         self._settings = settings
         # Empty generic URL uses OLLAMA_BASE_URL, then the loopback default.
@@ -63,9 +64,9 @@ class OllamaClient:
             self._config_error = exc
         self._transport = transport
         self._retry_policy = retry_policy or RetryPolicy()
-        self.model_name = (
-            settings.jarvis_llm_model.strip() or settings.ollama_model.strip()
-        )
+        from app.llm.catalog import model_for_provider
+
+        self.model_name = (model_override or "").strip() or model_for_provider("ollama", settings)
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "User-Agent": _USER_AGENT}

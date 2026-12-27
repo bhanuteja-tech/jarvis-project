@@ -263,7 +263,19 @@ def model_for_provider(name: str, settings: Settings) -> str:
     if key == "anthropic":
         return (settings.anthropic_model or "").strip() or generic or "claude-3-5-sonnet-20241022"
     if key == "ollama":
-        return generic or (settings.ollama_model or "").strip() or "llama3.2:3b"
+        ollama_m = (settings.ollama_model or "").strip()
+        # JARVIS_LLM_MODEL stays authoritative when provider is ollama (and is
+        # never leaked to Ollama if it holds a cloud slug like "org/model").
+        if generic and (
+            (settings.jarvis_llm_provider or "").strip().lower() == "ollama"
+            and "/" not in generic
+        ):
+            return generic
+        if ollama_m:
+            return ollama_m
+        if generic and "/" not in generic:
+            return generic
+        return "llama3.2:3b"
     return generic
 
 
